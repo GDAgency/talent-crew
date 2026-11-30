@@ -305,6 +305,7 @@
       b.earned += shiftPay(s).amount; b.hAll += h;
       if ((s.date || "").startsWith(m)) b.hMonth += h;
     }
+    for (const f of earnedFees()) { const b = map.get(f.pid); if (b) b.earned += f.amount; }
     for (const p of state.payments) { const b = map.get(p.personId); if (b) b.paid += Number(p.amount) || 0; }
     for (const r of state.receipts) { const b = map.get(r.personId); if (b && r.status !== "reimbursed") { b.rec += Number(r.amount) || 0; b.recN++; } }
     for (const b of map.values()) { b.wageDue = round2(b.earned - b.paid); b.owed = round2(b.wageDue + b.rec); }
@@ -330,6 +331,7 @@
   // on top of the day rate for day-rate people. A half-day rate applies to shifts under halfDayUnder hours.
   function payCalc(hours, t) {
     const h = Number(hours) || 0;
+    if (t.payType === "job") return { amount: 0, regularHours: h, overtimeHours: 0, basis: "job" };
     const ot = t.otAfter > 0 && h > t.otAfter ? h - t.otAfter : 0;
     const reg = h - ot, otPay = ot * t.rate * t.otMult;
     if (t.payType === "day") {
@@ -338,14 +340,41 @@
     }
     return { amount: reg * t.rate + otPay, regularHours: reg, overtimeHours: ot, basis: "hourly" };
   }
-  // The terms a shift is paid under: its own snapshot (the server stops staff choosing them).
-  const shiftTerms = (s) => payTerms(s);
+  // Models are paid per job: the fee agreed for each booked model is on the job (modelPay), not on
+  // the person. It is earned when the job ends and covers every hour they log on that job.
+  // Technicians are paid by the terms above, and so are hours models logged before job fees existed.
+  const JOB_TERMS = { ...payTerms(), payType: "job" };
+  const isModel = (p) => !!p && p.role !== "technician";
+  const personTerms = (p) => (isModel(p) ? JOB_TERMS : payTerms(p));
+  // A booked person's fee for a job, or null when none has been entered.
+  function jobFee(j, pid) {
+    const v = j?.modelPay?.[pid];
+    return v == null || v === "" || !(j.people || []).includes(pid) ? null : Number(v) || 0;
+  }
+  // Fees earned so far (job over, or on its last day), dated on the job's last day.
+  function earnedFees(pid) {
+    const out = [], today = isoDay();
+    for (const j of state.jobs) {
+      const date = jobEnd(j);
+      if (!j.modelPay || !date || date > today) continue;
+      for (const id of pid ? [pid] : crewOf(j)) { const amount = jobFee(j, id); if (amount) out.push({ j, pid: id, date, amount }); }
+    }
+    return out;
+  }
+  // The terms a shift is paid under: its own snapshot (the server stops staff choosing them),
+  // unless a job fee covers it or it's a model's shift with no rate of its own.
+  function shiftTerms(s) {
+    if (s.jobId && jobFee(state.jobs.find((j) => j.id === s.jobId), s.personId) !== null) return JOB_TERMS;
+    const t = payTerms(s);
+    return !t.rate && !t.dayRate && isModel(state.people.find((p) => p.id === s.personId)) ? JOB_TERMS : t;
+  }
   // The one place a shift's earnings come from: { amount, regularHours, overtimeHours, basis }.
   const shiftPay = (s) => payCalc(s.hours, shiftTerms(s));
   // Which shifts count towards pay (hook for an approval filter).
   const countsForPay = (s) => counts(s); // only approved hours are paid
   const fmtMult = (m) => (Math.round(m * 100) / 100).toLocaleString(locale) + "×";
   function termsText(t) {
+    if (t.payType === "job") return "Compenso per lavoro";
     const parts = t.payType === "day"
       ? [`${money(t.dayRate)} al giorno`, ...(t.halfDayRate && t.halfDayUnder ? [`${money(t.halfDayRate)} mezza giornata sotto le ${hrs(t.halfDayUnder)}`] : [])]
       : [`${money(t.rate)} / h`];
@@ -354,6 +383,7 @@
   }
   // "8 h × €25.00 + 2 h straordinario × €25.00 × 1.5 = €275.00", "Day rate €400.00", …
   function payExplain(hours, t, total = true) {
+    if (t.payType === "job") return "Pagato con il compenso del lavoro";
     const p = payCalc(hours, t);
     const ot = p.overtimeHours ? ` + ${hrs(p.overtimeHours)} straordinario × ${money(t.rate)} × ${(Math.round(t.otMult * 100) / 100).toLocaleString(locale)}` : "";
     if (t.payType === "day") {
@@ -363,7 +393,7 @@
     return `${hrs(p.regularHours)} × ${money(t.rate)}${ot}${total ? ` = ${money(p.amount)}` : ""}`;
   }
   const otSub = (s) => { const o = shiftPay(s).overtimeHours; return o ? `<span class="sub">${hrs(o)} straordinario</span>` : ""; };
-  const rateCell = (t) => (t.payType === "day" ? `${money(t.dayRate)}<span class="sub">al giorno</span>` : money(t.rate));
+  const rateCell = (t) => (t.payType === "job" ? `<span class="muted">a lavoro</span>` : t.payType === "day" ? `${money(t.dayRate)}<span class="sub">al giorno</span>` : money(t.rate));
 
   // ---------- Rendering ----------
   function render() {
@@ -400,6 +430,7 @@
     const m = isoMonth();
     for (const b of bal.values()) { if (b.owed > 0) owed += b.owed; hMonth += b.hMonth; }
     for (const s of state.shifts) if ((s.date || "").startsWith(m) && bal.has(s.personId) && counts(s)) earnedMonth += shiftPay(s).amount;
+    for (const f of earnedFees()) if (f.date.startsWith(m)) earnedMonth += f.amount;
     const today = isoDay();
     for (const p of state.people) if (p.location && p.locationAt && isoDay(new Date(p.locationAt)) === today) onJob++;
     const owedPeople = [...bal.values()].filter((b) => b.owed > 0.004).length;
@@ -416,7 +447,7 @@
     const el = $("#board");
     if (!state.people.length) {
       el.innerHTML = isAdmin()
-        ? empty("Ancora nessuno nella squadra", "Aggiungi modelli e tecnici con la loro tariffa oraria. Poi la squadra potrà registrare le ore, segnalare la propria posizione e fotografare le ricevute.", "add-person", "Aggiungi la prima persona")
+        ? empty("Ancora nessuno nella squadra", "Aggiungi i modelli e i tecnici (i tecnici con la loro tariffa; il compenso dei modelli si indica su ogni lavoro). Poi la squadra potrà registrare le ore, segnalare la propria posizione e fotografare le ricevute.", "add-person", "Aggiungi la prima persona")
         : empty("Ancora nessuno nella squadra", "Un amministratore deve aggiungere la squadra prima che si possano registrare ore e ricevute.");
       return;
     }
@@ -756,10 +787,11 @@
       <p class="muted">Ore, compensi e pagamenti dei colleghi sono visibili solo all'ufficio.</p>`;
       return;
     }
+    const fees = state.jobs.map((j) => ({ j, amount: jobFee(j, id) })).filter((f) => f.amount !== null).sort((a, c) => byStart(c.j, a.j));
     $("#dt-body").innerHTML = `
       <dl class="kv">
         <dt>Ruolo</dt><dd>${roleLabel(p.role)}${p.speciality ? " · " + esc(p.speciality) : ""}</dd>
-        <dt>Paga</dt><dd class="mono">${esc(termsText(payTerms(p)))}</dd>
+        <dt>Paga</dt><dd class="mono">${esc(termsText(personTerms(p)))}</dd>
         <dt>Posizione</dt><dd>${p.location ? `${esc(p.location)} <span class="muted">· ${ago(p.locationAt)}</span>` : `<span class="muted">Sconosciuta</span>`}</dd>
         ${p.phone ? `<dt>Telefono</dt><dd class="mono">${esc(p.phone)}</dd>` : ""}
       </dl>
@@ -775,6 +807,10 @@
         <button class="btn sm" type="button" data-act="statement" data-id="${id}">${ICON.doc}Estratto conto</button>
         ${isAdmin() ? `<button class="btn sm primary" type="button" data-act="add-payment" data-id="${id}" ${b.owed > 0.004 ? "" : "disabled"}>${ICON.card}Registra pagamento</button>` : ""}
       </div>
+      ${fees.length ? `<h4 class="eyebrow">Compensi per lavoro</h4>
+      <div class="tablebox"><table><thead><tr><th>Data</th><th>Lavoro</th><th class="n">Compenso</th></tr></thead><tbody>
+        ${fees.map((f) => `<tr><td>${jobRange(f.j)}</td><td><button class="btn quiet sm" type="button" data-act="job-open" data-id="${f.j.id}">${esc(jobLabel(f.j))}</button>${jobEnd(f.j) > isoDay() ? `<span class="sub">dovuto a fine lavoro</span>` : ""}</td><td class="n">${money(f.amount)}</td></tr>`).join("")}
+      </tbody></table></div>` : ""}
       <h4 class="eyebrow">Ore · ${hrs(b.hAll)} in totale${b.hPend ? ` · + ${hrs(b.hPend)} in attesa di approvazione` : ""}</h4>
       ${shifts.length ? `<div class="tablebox"><table><thead><tr><th>Data</th><th>Lavoro · posizione</th><th class="n">Ore</th><th class="n">Guadagnato</th></tr></thead><tbody>
         ${shifts.slice(0, 60).map((s) => `<tr><td>${fmtShort(s.date)}${approvalPill(s) ? `<span class="sub">${approvalPill(s)}</span>` : ""}</td><td>${esc(s.job || "—")}${s.location ? `<span class="sub">${esc(s.location)}</span>` : ""}</td><td class="n">${hrs(s.hours)}${otSub(s)}</td><td class="n">${money(shiftPay(s).amount)}</td></tr>`).join("")}
@@ -892,15 +928,18 @@
     personTermsUI();
   }
   function personTermsUI() {
-    const day = $("#pf-paytype").value === "day";
+    const day = $("#pf-paytype").value === "day", model = $("#pf-role").value === "model";
+    $("#pf-terms-wrap").hidden = $("#pf-paytype-wrap").hidden = model; // a model's pay is set on each job
+    $("#pf-jobpay").hidden = !model;
     $("#pf-day-wrap").hidden = $("#pf-half-wrap").hidden = !day;
     $('label[for="pf-rate"]').textContent = day ? "Tariffa oraria per lo straordinario" : "Tariffa oraria";
     $("#pf-rate").placeholder = day ? "Solo per lo straordinario" : "";
-    const t = personFormTerms();
+    const t = model ? "" : personFormTerms();
     $("#pf-terms").textContent = typeof t === "string" ? "" : `Paga ${termsText(t)}. Ogni turno mantiene le condizioni con cui è stato registrato.`;
   }
   $("#d-person form").addEventListener("input", personTermsUI);
   $("#pf-paytype").addEventListener("change", personTermsUI);
+  $("#pf-role").addEventListener("change", personTermsUI);
 
   // Person
   let editingPerson = null;
@@ -921,10 +960,11 @@
     const form = e.currentTarget, err = $("#pf-err");
     const name = $("#pf-name").value.trim();
     if (!name) return showErr(err, "Inserisci il nome.");
-    const terms = personFormTerms();
+    const prevP = state.people.find((x) => x.id === editingPerson);
+    const terms = $("#pf-role").value === "model" ? (prevP ? {} : payTerms()) : personFormTerms();
     if (typeof terms === "string") return showErr(err, terms);
     attempt(form, err, async () => {
-      const prev = state.people.find((x) => x.id === editingPerson);
+      const prev = prevP;
       const location = $("#pf-loc").value.trim();
       const data = { ...(prev || {}), name, role: $("#pf-role").value, ...terms, speciality: $("#pf-spec").value.trim(), phone: $("#pf-phone").value.trim(), location };
       if (!prev || (prev.location || "") !== location) data.locationAt = Date.now();
@@ -983,7 +1023,11 @@
     sfTerms = t;
     $('label[for="sf-rate"]').textContent = t.payType === "day" ? "Tariffa giornaliera" : "Tariffa oraria";
     $("#sf-rate").value = t.payType === "day" ? t.dayRate : t.rate;
+    const byJob = !t.rate && !t.dayRate && isModel(state.people.find((x) => x.id === $("#sf-person").value));
+    $("#sf-rate").closest(".field").hidden = byJob; // models are paid the fee on the job
   }
+  // Terms a new shift starts from: none for a model.
+  const newShiftTerms = (p) => (isModel(p) ? payTerms() : payTerms(p));
   function shiftFormTerms() {
     const r = round2(parseFloat($("#sf-rate").value) || 0);
     return sfTerms.payType === "day" ? { ...sfTerms, dayRate: r } : { ...sfTerms, rate: r };
@@ -1003,7 +1047,7 @@
     $("#sf-date").value = s.date || isoDay();
     $("#sf-start").value = s.start || ""; $("#sf-end").value = s.end || "";
     $("#sf-hours").value = s.hours ?? "";
-    setShiftTerms(shiftId ? shiftTerms(s) : payTerms(p));
+    setShiftTerms(shiftId ? payTerms(s) : newShiftTerms(p));
     $("#sf-rate").readOnly = !isAdmin() && !!p; // staff use the agreed rate
     $("#sf-job").value = s.job || "";
     $("#sf-loc").value = shiftId ? s.location || "" : p?.location || "";
@@ -1013,9 +1057,13 @@
     openSheet("#d-shift");
   }
   $("#sf-person").addEventListener("change", () => {
-    if (editingShift) return;
     const p = state.people.find((x) => x.id === $("#sf-person").value);
-    if (p) { setShiftTerms(payTerms(p)); $("#sf-loc").value = p.location || ""; }
+    if (editingShift) { // moved to someone else: their terms, as the server does for staff
+      const s = state.shifts.find((x) => x.id === editingShift);
+      if (p && s) setShiftTerms(p.id === s.personId ? payTerms(s) : newShiftTerms(p));
+      return shiftCalc();
+    }
+    if (p) { setShiftTerms(newShiftTerms(p)); $("#sf-loc").value = p.location || ""; }
     shiftCalc();
   });
   $("#sf-start").addEventListener("change", calcHours);
@@ -1253,10 +1301,16 @@
     const back = recs.filter((r) => r.status === "reimbursed");
     let opening = 0;
     for (const s of shifts) if (before(s.date || "")) opening += shiftPay(s).amount;
+    const fees = earnedFees(pid);
+    for (const f of fees) if (before(f.date)) opening += f.amount;
     for (const r of recs) if (before(r.date || "")) opening += Number(r.amount) || 0;
     for (const p of pays) if (before(p.date || "")) opening -= Number(p.amount) || 0;
     for (const r of back) if (before(paidBackOn(r))) opening -= Number(r.amount) || 0;
-    const work = shifts.filter((s) => inP(s.date || "")).sort(byDateAsc).map((s) => ({ s, pay: shiftPay(s), terms: shiftTerms(s) }));
+    // Hours, plus the fee for each job that ended in the period.
+    const work = [
+      ...shifts.filter((s) => inP(s.date || "")).map((s) => ({ s, pay: shiftPay(s), basis: payExplain(s.hours, shiftTerms(s), false) })),
+      ...fees.filter((f) => inP(f.date)).map((f) => ({ s: { date: f.date, job: jobLabel(f.j), location: f.j.location || "", hours: 0, createdAt: Infinity }, fee: true, pay: { amount: f.amount, regularHours: 0, overtimeHours: 0, basis: "job" }, basis: "Compenso del lavoro" })),
+    ].sort((a, b) => byDateAsc(a.s, b.s) || 0);
     const added = recs.filter((r) => inP(r.date || "")).sort(byDateAsc);
     const out = pays.filter((p) => inP(p.date || "")).sort(byDateAsc).map((p) => ({ date: p.date, p, wages: Number(p.amount) || 0, recs: [] }));
     for (const r of back) {
@@ -1288,7 +1342,7 @@
     const p = st.person, c = round2(st.closing), ag = esc(agencyName());
     const due = c > 0.004 ? ["owed", `Da pagare a ${esc((p.name || "").split(" ")[0] || "te")}`] : c < -0.004 ? ["over", "Pagato in eccesso"] : ["paid", "Saldato"];
     const n = st.work.length;
-    const workRows = st.work.map((w) => `<tr><td>${fmtShort(w.s.date)}</td><td>${esc(w.s.job || "—")}${w.s.location ? `<span class="sub">${esc(w.s.location)}</span>` : ""}</td><td class="n">${hrs(w.s.hours)}${w.pay.overtimeHours ? `<span class="sub">${hrs(w.pay.overtimeHours)} straord.</span>` : ""}</td><td class="basis">${esc(payExplain(w.s.hours, w.terms, false))}</td><td class="n">${money(w.pay.amount)}</td></tr>`).join("");
+    const workRows = st.work.map((w) => `<tr><td>${fmtShort(w.s.date)}</td><td>${esc(w.s.job || "—")}${w.s.location ? `<span class="sub">${esc(w.s.location)}</span>` : ""}</td><td class="n">${w.fee ? "—" : hrs(w.s.hours)}${w.pay.overtimeHours ? `<span class="sub">${hrs(w.pay.overtimeHours)} straord.</span>` : ""}</td><td class="basis">${esc(w.basis)}</td><td class="n">${money(w.pay.amount)}</td></tr>`).join("");
     const recRows = st.added.map((r) => `<tr><td>${fmtShort(r.date)}</td><td>${esc(r.description || "Ricevuta")}</td><td>${r.status === "reimbursed" ? `Rimborsato${r.reimbursedAt ? " " + fmtShort(r.reimbursedAt) : ""}` : "Da rimborsare"}</td><td class="n">${money(r.amount)}</td></tr>`).join("");
     const outRows = st.out.map((o) => `<tr><td>${fmtShort(o.date)}</td><td>${o.p ? `${esc(methodLabel(o.p.method) || "Pagamento")}${o.p.note ? `<span class="sub">${esc(o.p.note)}</span>` : ""}` : `Ricevuta rimborsata<span class="sub">${esc(o.r.description || "Ricevuta")}</span>`}</td><td class="n">${o.wages ? money(o.wages) : "—"}</td><td class="n">${o.back ? money(o.back) : "—"}</td><td class="n">${money(o.wages + o.back)}</td></tr>`).join("");
     const none = (t) => `<p class="stmt-none">${t}</p>`;
@@ -1302,13 +1356,13 @@
           <span class="stmt-k">Intestato a</span>
           <h2 class="stmt-name">${esc(p.name || "")}</h2>
           <p>${p.role ? roleLabel(p.role) : ""}${p.speciality ? " · " + esc(p.speciality) : ""}</p>
-          ${p.id ? `<p class="stmt-terms">${esc(termsText(payTerms(p)))}</p>` : ""}
+          ${p.id ? `<p class="stmt-terms">${esc(termsText(personTerms(p)))}</p>` : ""}
         </div>
         <div class="stmt-due ${due[0]}"><span class="stmt-k">${due[1]}</span><b>${money(c)}</b><span>Saldo al ${fmtDate(st.to)}</span></div>
       </div>
       <div class="stmt-recon">
         <div><span>Saldo iniziale<em>al ${fmtDate(st.from)}</em></span><b>${money(st.opening)}</b></div>
-        <div><span>Lavoro<em>${n} ${n === 1 ? "turno" : "turni"} · ${hrs(st.t.hours)}${st.t.ot ? ` di cui ${hrs(st.t.ot)} di straordinario` : ""}</em></span><b>${sign(st.t.earned, "+")}</b></div>
+        <div><span>Lavoro<em>${n} ${n === 1 ? "voce" : "voci"} · ${hrs(st.t.hours)}${st.t.ot ? ` di cui ${hrs(st.t.ot)} di straordinario` : ""}</em></span><b>${sign(st.t.earned, "+")}</b></div>
         <div><span>Ricevute aggiunte<em>${st.added.length} ${st.added.length === 1 ? "ricevuta" : "ricevute"}</em></span><b>${sign(st.t.recAdded, "+")}</b></div>
         <div><span>Compensi pagati</span><b>${sign(st.t.wages, "−")}</b></div>
         <div><span>Ricevute rimborsate</span><b>${sign(st.t.back, "−")}</b></div>
@@ -1317,8 +1371,8 @@
       <section class="stmt-sec"><h3>Lavoro</h3>${n ? `<div class="stmt-scroll"><table>
         <thead><tr><th>Data</th><th>Lavoro · posizione</th><th class="n">Ore</th><th>Base di calcolo</th><th class="n">Importo</th></tr></thead>
         <tbody>${workRows}</tbody>
-        <tfoot><tr><td colspan="2">${n} ${n === 1 ? "turno" : "turni"}</td><td class="n">${hrs(st.t.hours)}</td><td></td><td class="n">${money(st.t.earned)}</td></tr></tfoot>
-      </table></div>` : none("Nessuna ora registrata in questo periodo.")}</section>
+        <tfoot><tr><td colspan="2">${n} ${n === 1 ? "voce" : "voci"}</td><td class="n">${hrs(st.t.hours)}</td><td></td><td class="n">${money(st.t.earned)}</td></tr></tfoot>
+      </table></div>` : none("Nessun lavoro in questo periodo.")}</section>
       <section class="stmt-sec"><h3>Ricevute aggiunte</h3>${st.added.length ? `<div class="stmt-scroll"><table>
         <thead><tr><th>Data</th><th>Per</th><th>Stato</th><th class="n">Importo</th></tr></thead>
         <tbody>${recRows}</tbody>
@@ -1361,12 +1415,12 @@ ${docCss()}
   }
   function statementCsv(st, label) {
     const name = st.person.name || "";
-    const rows = [["Estratto conto", agencyName(), agencyAddress()], ["Intestato a", name], ["Periodo", label, st.from, st.to], ["Condizioni di pagamento", st.person.id ? termsText(payTerms(st.person)) : ""], ["Emesso il", isoDay()], [],
+    const rows = [["Estratto conto", agencyName(), agencyAddress()], ["Intestato a", name], ["Periodo", label, st.from, st.to], ["Condizioni di pagamento", st.person.id ? termsText(personTerms(st.person)) : ""], ["Emesso il", isoDay()], [],
       ["Data", "Voce", "Dettagli", "Ore", "Ore ordinarie", "Ore di straordinario", "Base di calcolo", "Entrate", "Uscite", "Saldo"]];
     let bal = st.opening;
     rows.push([st.from, "Saldo iniziale", "", "", "", "", "", "", "", round2(bal)]);
     const lines = [
-      ...st.work.map((w) => ({ date: w.s.date, o: 0, row: ["Lavoro", [w.s.job, w.s.location].filter(Boolean).join(" · "), w.s.hours, round2(w.pay.regularHours), round2(w.pay.overtimeHours), payExplain(w.s.hours, w.terms, false)], inn: w.pay.amount, out: 0 })),
+      ...st.work.map((w) => ({ date: w.s.date, o: 0, row: ["Lavoro", [w.s.job, w.s.location].filter(Boolean).join(" · "), w.s.hours, round2(w.pay.regularHours), round2(w.pay.overtimeHours), w.basis], inn: w.pay.amount, out: 0 })),
       ...st.added.map((r) => ({ date: r.date, o: 1, row: ["Ricevuta", r.description || "", "", "", "", ""], inn: Number(r.amount) || 0, out: 0 })),
       ...st.out.map((x) => ({ date: x.date, o: 2, row: [x.p ? "Pagamento" : "Ricevuta rimborsata", x.p ? [methodLabel(x.p.method), x.p.note, x.back ? `incl. ${x.recs.length} ${x.recs.length === 1 ? "ricevuta" : "ricevute"}` : ""].filter(Boolean).join(" · ") : x.r.description || "", "", "", "", ""], inn: 0, out: x.wages + x.back })),
     ].sort((a, b) => (a.date || "").localeCompare(b.date || "") || a.o - b.o);
@@ -1377,13 +1431,13 @@ ${docCss()}
   }
   // One row per person for a period: what an accountant needs for the month.
   function periodSummaryCsv(per) {
-    const rows = [["Persona", "Ruolo", "Condizioni di pagamento", "Turni", "Ore", "Ore ordinarie", "Ore di straordinario", "Guadagnato", "Ricevute aggiunte", "Compensi pagati", "Ricevute rimborsate", "Totale pagato", "Saldo iniziale", "Saldo finale"]];
+    const rows = [["Persona", "Ruolo", "Condizioni di pagamento", "Voci", "Ore", "Ore ordinarie", "Ore di straordinario", "Guadagnato", "Ricevute aggiunte", "Compensi pagati", "Ricevute rimborsate", "Totale pagato", "Saldo iniziale", "Saldo finale"]];
     const tot = Array(10).fill(0);
     for (const p of state.people.slice().sort(byName)) {
       const st = statementData(p.id, per.from, per.to);
       const nums = [st.work.length, st.t.hours, st.t.reg, st.t.ot, st.t.earned, st.t.recAdded, st.t.wages, st.t.back, st.t.wages + st.t.back, st.closing];
       nums.forEach((v, i) => (tot[i] += v));
-      rows.push([p.name, roleLabel(p.role), termsText(payTerms(p)), ...nums.slice(0, 4).map(round2), ...nums.slice(4, 9).map(round2), round2(st.opening), round2(st.closing)]);
+      rows.push([p.name, roleLabel(p.role), termsText(personTerms(p)), ...nums.slice(0, 4).map(round2), ...nums.slice(4, 9).map(round2), round2(st.opening), round2(st.closing)]);
     }
     rows.push(["Totale", "", "", ...tot.slice(0, 4).map(round2), ...tot.slice(4, 9).map(round2), "", round2(tot[9])]);
     return rows;
@@ -1475,7 +1529,7 @@ ${docCss()}
             try { await api("/api/users/" + id, { body: { pending: false, personId: person.id } }); break; }
             catch (err) { if (i >= 6 || err.status !== 400) throw err; await new Promise((r) => setTimeout(r, 700)); }
           }
-          toast(`${a.name} approvato/a${same ? "" : ": imposta la tariffa in Persone"}`);
+          toast(`${a.name} approvato/a${same || isModel(person) ? "" : ": imposta la tariffa in Persone"}`);
           loadAccounts();
         })().catch((err) => { toast(err.msg || "Connettiti a internet per approvare."); loadAccounts(); });
       }
@@ -1567,13 +1621,13 @@ ${docCss()}
         <div class="me-id">
           <span class="eyebrow">La mia pagina</span>
           <h1 class="me-name">${esc(p.name)}</h1>
-          <div class="comp-role"><span class="tag ${p.role === "technician" ? "technician" : "model"}">${roleLabel(p.role)}</span>${p.speciality ? `<span>${esc(p.speciality)}</span>` : ""}<span class="mono">${money(p.rate)} / h</span></div>
+          <div class="comp-role"><span class="tag ${p.role === "technician" ? "technician" : "model"}">${roleLabel(p.role)}</span>${p.speciality ? `<span>${esc(p.speciality)}</span>` : ""}<span class="mono">${esc(termsText(personTerms(p)))}</span></div>
         </div>
         <div class="view-actions"><a class="btn" href="#calendar">${CAL}Calendario</a><a class="btn" href="#team">${ICON.pin}Persone</a></div>
       </div>
       <div class="summary me-sum">
         <div><span class="eyebrow">Ti è dovuto</span><span class="big ${b.owed > 0.004 ? "" : "zero"}">${money(b.owed)}</span>
-          <span class="note">${b.owed > 0.004 ? `Compensi ${money(Math.max(0, b.wageDue))} · ricevute ${money(b.rec)}` : b.owed < -0.004 ? "Pagato in anticipo sulle ore lavorate" : "Sei in regola"}</span></div>
+          <span class="note">${b.owed > 0.004 ? `Compensi ${money(Math.max(0, b.wageDue))} · ricevute ${money(b.rec)}` : b.owed < -0.004 ? "Pagato in anticipo sul lavoro svolto" : "Sei in regola"}</span></div>
         <div><span class="eyebrow">Pagato a te</span><span class="mid">${money(b.paid)}</span><span class="note">compensi finora</span></div>
         <div><span class="eyebrow">Ricevute</span><span class="mid">${money(b.rec)}</span><span class="note">${b.recN} da rimborsare</span></div>
         <div><span class="eyebrow">Questo mese</span><span class="mid">${hrs(b.hMonth)}</span><span class="note">${waitMonth ? `+ ${hrs(waitMonth)} in attesa di approvazione` : "approvate"}</span></div>
@@ -1853,7 +1907,7 @@ ${docCss()}
   $$("[data-export]").forEach((btn) => btn.addEventListener("click", () => {
     const kind = btn.dataset.export;
     if (kind === "hours") download(`ore-${ui.hMonth || "tutte"}.csv`, [["Data", "Persona", "Ruolo", "Lavoro", "Posizione", "Convocazione", "Fine", "Ore", "Tariffa", "Guadagnato", "Tipo di paga", "Tariffa giornaliera", "Ore ordinarie", "Ore di straordinario", "Straordinario ×", "Base di calcolo", "Approvazione"],
-      ...shiftsShown().map((s) => { const p = state.people.find((x) => x.id === s.personId), t = shiftTerms(s), pay = shiftPay(s); return [s.date, p?.name, roleLabel(p?.role), s.job, s.location, s.start, s.end, s.hours, t.rate, round2(pay.amount), t.payType === "day" ? "Giornaliera" : "Oraria", t.dayRate || "", round2(pay.regularHours), round2(pay.overtimeHours), t.otAfter ? t.otMult : "", payExplain(s.hours, t, false), { approved: "Approvato", pending: "In attesa di approvazione", rejected: "Rifiutato" }[approvalOf(s)]]; })]);
+      ...shiftsShown().map((s) => { const p = state.people.find((x) => x.id === s.personId), t = shiftTerms(s), pay = shiftPay(s); return [s.date, p?.name, roleLabel(p?.role), s.job, s.location, s.start, s.end, s.hours, t.rate, round2(pay.amount), t.payType === "job" ? "A lavoro" : t.payType === "day" ? "Giornaliera" : "Oraria", t.dayRate || "", round2(pay.regularHours), round2(pay.overtimeHours), t.otAfter ? t.otMult : "", payExplain(s.hours, t, false), { approved: "Approvato", pending: "In attesa di approvazione", rejected: "Rifiutato" }[approvalOf(s)]]; })]);
     else if (kind === "receipts") download(`ricevute-${isoDay()}.csv`, [["Data", "Persona", "Categoria", "Descrizione", "Importo", "Stato", "Rimborsato il"],
       ...receiptsShown().map((r) => [r.date, personName(r.personId), catLabel(catOf(r)), r.description, r.amount, r.status === "reimbursed" ? "Rimborsato" : "Da rimborsare", r.reimbursedAt || ""])]);
     else download(`pagamenti-${isoDay()}.csv`, [["Data", "Persona", "Metodo", "Nota", "Compensi", "Ricevute", "Totale"],
@@ -1863,7 +1917,8 @@ ${docCss()}
   // ---------- Jobs (bookings) & client billing ----------
   // jobs/{id}: client, title, date, endDate (optional, multi-day), call, location, notes,
   //   people[] (booked person ids), billing ("flat" | "hourly"), fee, clientRate,
-  //   invoiceStatus ("not invoiced" | "invoiced" | "paid").
+  //   invoiceStatus ("not invoiced" | "invoiced" | "paid"),
+  //   modelPay { personId: fee } what each booked model is paid for the job (staff get only their own).
   // Shifts and receipts carry an optional jobId. Only admins write jobs; staff see them
   // without the billing fields (the server strips those for staff).
   const jui = { view: "list", q: "", pastOpen: false };
@@ -1887,18 +1942,19 @@ ${docCss()}
     const recs = state.receipts.filter((r) => r.jobId === j.id);
     const paid = shifts.filter(counts); // hours waiting for approval aren't billed or costed yet
     const hours = paid.reduce((a, s) => a + (Number(s.hours) || 0), 0);
-    const wages = paid.reduce((a, s) => a + shiftCost(s), 0);
+    const wages = paid.reduce((a, s) => a + shiftCost(s), 0) + crewOf(j).reduce((a, pid) => a + (jobFee(j, pid) || 0), 0);
     const exp = recs.reduce((a, r) => a + (Number(r.amount) || 0), 0);
     const billed = j.billing === "hourly" ? hours * (Number(j.clientRate) || 0) : Number(j.fee) || 0;
     return { shifts, recs, hours, wages: round2(wages), exp: round2(exp), billed: round2(billed), cost: round2(wages + exp), margin: round2(billed - wages - exp) };
   }
   // Settling a job has two sides: the client pays the agency, the agency pays each person
-  // for their hours on it. A person counts as paid for a job when payments linked to it
+  // for their hours on it, or the fee agreed for the job (models). A person counts as paid for a job when payments linked to it
   // cover what they earned there, or when the office ticks them off by hand (paid some other way).
   function crewPay(j) {
     const ids = [...new Set([...crewOf(j), ...state.shifts.filter((s) => s.jobId === j.id && state.people.some((p) => p.id === s.personId)).map((s) => s.personId)])];
     return ids.map((pid) => {
-      const earned = round2(state.shifts.filter((s) => s.jobId === j.id && s.personId === pid && counts(s)).reduce((a, s) => a + shiftCost(s), 0));
+      const fee = jobFee(j, pid);
+      const earned = round2(fee !== null ? fee : state.shifts.filter((s) => s.jobId === j.id && s.personId === pid && counts(s)).reduce((a, s) => a + shiftCost(s), 0));
       const pays = state.payments.filter((x) => x.jobId === j.id && x.personId === pid);
       const paid = round2(pays.reduce((a, x) => a + (Number(x.amount) || 0), 0));
       const manual = j.crewPaid?.[pid] || "";
@@ -1906,11 +1962,14 @@ ${docCss()}
       const at = manual || pays.map((x) => x.date || "").sort().pop() || "";
       // The person's fattura to the agency for this job (date it arrived), ticked by the office.
       const fattura = j.crewInvoice?.[pid] || "";
-      return { pid, earned, paid, manual, done, at, fattura, due: done ? 0 : round2(Math.max(0, earned - paid)), idle: !done && earned < 0.005 };
+      // A fee isn't due until the job ends (later); a booked model with no fee entered is flagged (noFee).
+      const later = !done && fee > 0.004 && jobEnd(j) > isoDay();
+      const noFee = !done && fee === null && earned < 0.005 && isModel(state.people.find((p) => p.id === pid));
+      return { pid, earned, fee, paid, manual, done, at, fattura, later, noFee, due: done ? 0 : round2(Math.max(0, earned - paid)), idle: !done && (later || earned < 0.005) };
     });
   }
   function settle(j) {
-    const crew = crewPay(j), owed = crew.filter((c) => !c.idle);
+    const crew = crewPay(j), owed = crew.filter((c) => !c.idle || c.later);
     const clientPaid = invOf(j) === "paid", crewDone = owed.every((c) => c.done);
     return { crew, clientPaid, crewDone, nPaid: owed.filter((c) => c.done).length, nOwed: owed.length, nFat: owed.filter((c) => c.fattura).length, done: clientPaid && crewDone };
   }
@@ -2076,7 +2135,7 @@ ${docCss()}
       <h4 class="eyebrow">Prenotati · ${crew.length}</h4>
       ${crew.length ? `<div class="crew">${crew.map((pid) => {
         const p = state.people.find((x) => x.id === pid), h = hoursBy.get(pid) || 0;
-        return `<div class="crew-row"><div class="who"><button class="comp-name" type="button" data-act="detail" data-id="${pid}">${esc(p.name)}</button><span>${roleLabel(p.role)}${seesPay(pid) ? ` · ${h ? hrs(h) + " registrate" : "nessuna ora registrata"}` : ""}</span></div>
+        return `<div class="crew-row"><div class="who"><button class="comp-name" type="button" data-act="detail" data-id="${pid}">${esc(p.name)}</button><span>${roleLabel(p.role)}${seesPay(pid) ? ` · ${h ? hrs(h) + " registrate" : "nessuna ora registrata"}${jobFee(j, pid) !== null ? ` · compenso ${money(jobFee(j, pid))}` : ""}` : ""}</span></div>
           <button class="btn sm" type="button" data-act="job-log" data-id="${j.id}" data-person="${pid}">${ICON.clock}Registra ore</button></div>`;
       }).join("")}</div>` : `<p class="muted">Ancora nessuno prenotato.${a ? " Modifica il lavoro per prenotare le persone." : ""}</p>`}
       <h4 class="eyebrow">Ore su questo lavoro · ${hrs(mm.hours)}</h4>
@@ -2097,7 +2156,8 @@ ${docCss()}
   function settleBox(j) {
     const st = settle(j), inv = invOf(j);
     const rows = st.crew.map((c) => {
-      const state_ = c.done ? `<span class="pill paid">Pagato${c.at ? ` · ${fmtShort(c.at)}` : ""}</span>` : c.idle ? `<span class="pill wait">Nessuna ora approvata</span>`
+      const state_ = c.done ? `<span class="pill paid">Pagato${c.at ? ` · ${fmtShort(c.at)}` : ""}</span>` : c.later ? `<span class="pill wait">Dovuto a fine lavoro</span>`
+        : c.noFee ? `<span class="pill owed">Compenso da inserire</span>` : c.idle ? `<span class="pill wait">${c.fee !== null ? "Nessun compenso" : "Nessuna ora approvata"}</span>`
         : `<span class="pill owed">Da pagare ${money(c.due)}</span>${!st.clientPaid ? `<span class="sp-note">il cliente non ha ancora pagato</span>` : !c.fattura ? `<span class="sp-note">manca la fattura</span>` : `<span class="sp-note ok">pronto da pagare</span>`}`;
       const acts = j.archived ? "" : c.manual ? `<button class="btn quiet sm" type="button" data-act="job-unmark" data-id="${j.id}" data-person="${c.pid}">Annulla</button>`
         : c.done || c.idle ? "" : `<button class="btn sm primary" type="button" data-act="job-pay" data-id="${j.id}" data-person="${c.pid}">${ICON.card}Paga</button><button class="btn quiet sm" type="button" data-act="job-mark" data-id="${j.id}" data-person="${c.pid}" title="Già pagato in altro modo">Già pagato</button>`;
@@ -2113,7 +2173,7 @@ ${docCss()}
         <div class="seg" role="group" aria-label="Pagamento del cliente">${Object.entries(INV).map(([v, l]) => `<button type="button" data-act="job-inv" data-id="${j.id}" data-v="${v}" aria-pressed="${inv === v}" ${j.archived ? "disabled" : ""}>${v === "paid" ? "Ha pagato" : l}</button>`).join("")}</div>
       </div>
       <div class="settle-side">
-        <div class="settle-h"><span class="step ${st.crewDone && st.nOwed ? "ok" : ""}">2</span><div><h4>Fatture e pagamenti della squadra</h4><p>${!st.nOwed ? "Ancora nessuna ora approvata su questo lavoro." : `${st.crewDone ? "Tutti pagati" : `${st.nPaid} su ${st.nOwed} pagati`} · ${st.nFat === st.nOwed ? "tutte le fatture ricevute" : `${st.nFat} su ${st.nOwed} fatture ricevute`}.`}</p></div></div>
+        <div class="settle-h"><span class="step ${st.crewDone && st.nOwed ? "ok" : ""}">2</span><div><h4>Fatture e pagamenti della squadra</h4><p>${!st.nOwed ? "Ancora niente da pagare su questo lavoro." : `${st.crewDone ? "Tutti pagati" : `${st.nPaid} su ${st.nOwed} pagati`} · ${st.nFat === st.nOwed ? "tutte le fatture ricevute" : `${st.nFat} su ${st.nOwed} fatture ricevute`}.`}</p></div></div>
         ${rows ? `<ul class="settle-people">${rows}</ul>` : ""}
       </div>
       ${foot}
@@ -2156,12 +2216,23 @@ ${docCss()}
     $("#jf-inv").value = invOf(j);
     $("#jf-more").open = !!amt || invOf(j) !== "not invoiced";
     $("#jf-clients").innerHTML = [...new Set(state.jobs.map((x) => (x.client || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, locale)).map((c) => `<option value="${esc(c)}"></option>`).join("");
+    jfPay = new Map(Object.entries(j.modelPay || {}).map(([k, v]) => [k, v == null ? "" : String(v)]));
     pickPeople(new Set(j.people || []));
     billingLabel();
     $("#jf-del").hidden = !id; disarm($("#jf-del"), "Elimina");
     showErr($("#jf-err"), "");
     openSheet("#d-jobform"); $("#jf-client").focus();
   }
+  // What each booked model is paid for this job, as typed (kept while people are ticked and unticked).
+  let jfPay = new Map();
+  const pickedModels = () => { const sel = pickedPeople(); return state.people.filter((p) => sel.has(p.id) && isModel(p)).sort(byName); };
+  function paintModelPay() {
+    const list = pickedModels();
+    $("#jf-pay-wrap").hidden = !list.length;
+    $("#jf-pay").innerHTML = list.map((p) => `<div class="payrow"><label for="jf-pay-${esc(p.id)}">${esc(p.name)}</label><input id="jf-pay-${esc(p.id)}" data-pay="${esc(p.id)}" class="money-in" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Importo" value="${esc(jfPay.get(p.id) ?? "")}"></div>`).join("");
+  }
+  $("#jf-people").addEventListener("change", paintModelPay);
+  $("#jf-pay").addEventListener("input", (e) => { if (e.target.dataset.pay) jfPay.set(e.target.dataset.pay, e.target.value.trim()); });
   const pickedPeople = () => new Set($$("#jf-people input:checked").map((i) => i.value));
   function pickPeople(sel) {
     const date = $("#jf-date").value, end = $("#jf-end").value > date ? $("#jf-end").value : date;
@@ -2170,6 +2241,7 @@ ${docCss()}
       const clash = date && state.jobs.find((o) => o.id !== editingJob && (o.people || []).includes(p.id) && o.date <= end && date <= jobEnd(o));
       return `<label class="pickp"><input type="checkbox" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}><span class="nm">${esc(p.name)}</span><span class="rl ${clash ? "clash" : ""}">${clash ? `Già su ${esc(jobName(clash))}` : roleLabel(p.role)}</span></label>`;
     }).join("") : `<p class="hint">Prima aggiungi le persone alla squadra, poi prenotale qui.</p>`;
+    paintModelPay();
   }
   function billingLabel() { $("#jf-amount-lbl").textContent = $("#jf-billing").value === "hourly" ? "Tariffa oraria al cliente" : "Compenso dal cliente"; }
   $("#jf-billing").addEventListener("change", billingLabel);
@@ -2184,12 +2256,18 @@ ${docCss()}
     if (!date) return showErr(err, "Scegli la data del lavoro.");
     if (end && end < date) return showErr(err, "La data di fine è precedente alla data di inizio.");
     if (!(amt >= 0)) return showErr(err, "Inserisci quanto paga il cliente, oppure lascia vuoto.");
+    const modelPay = {};
+    for (const p of pickedModels()) {
+      const typed = jfPay.get(p.id) ?? "", fee = parseFloat(typed), el = $$("#jf-pay input").find((i) => i.dataset.pay === p.id);
+      if (el?.validity.badInput || (typed !== "" && !(fee >= 0))) return showErr(err, `Inserisci il compenso di ${p.name} per questo lavoro, oppure lascia vuoto.`);
+      if (typed !== "") modelPay[p.id] = round2(fee);
+    }
     attempt(e.currentTarget, err, async () => {
       const prev = state.jobs.find((x) => x.id === editingJob);
       const billing = $("#jf-billing").value === "hourly" ? "hourly" : "flat";
       const rec = await save("jobs", {
         ...(prev || {}), client, title, date, endDate: end > date ? end : "", call: $("#jf-call").value, wrap: $("#jf-wrap").value, location: $("#jf-loc").value.trim(),
-        notes: $("#jf-notes").value.trim(), people: [...pickedPeople()], billing,
+        notes: $("#jf-notes").value.trim(), people: [...pickedPeople()], modelPay, billing,
         fee: billing === "flat" ? round2(amt) : Number(prev?.fee) || 0, clientRate: billing === "hourly" ? round2(amt) : Number(prev?.clientRate) || 0,
         invoiceStatus: $("#jf-inv").value, clientPaidAt: $("#jf-inv").value === "paid" ? prev?.clientPaidAt || isoDay() : "",
         ...(!prev && jobFromRequest ? { requestId: jobFromRequest } : {}),
@@ -2206,7 +2284,7 @@ ${docCss()}
     armed(e.currentTarget, "Tocca di nuovo per eliminare", async () => {
       await remove("jobs", j);
       $("#d-jobform").close(); if ($("#d-job").open) $("#d-job").close();
-      toast("Lavoro eliminato. Ore e ricevute registrate su di esso restano.");
+      toast("Lavoro eliminato con i suoi compensi. Ore e ricevute registrate su di esso restano.");
     });
   });
 

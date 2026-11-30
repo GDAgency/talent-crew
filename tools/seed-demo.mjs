@@ -42,16 +42,18 @@ const [VENTURA, CLERICI, VAPORE, NAVIGLI] = PLACES;
 const HQ = "Piazza Duomo 20, Milano";
 const terms = (payType, rate, dayRate = 0) => ({ payType, rate, dayRate, halfDayRate: 0, halfDayUnder: 0, otAfter: 0, otMult: 1 });
 const PEOPLE = [
-  { key: "giulia", name: "Giulia Ferri", role: "model", speciality: "Editoriale, campagne", phone: "+39 333 410 2281", ...terms("day", 60, 450) },
-  { key: "sofia", name: "Sofia Marino", role: "model", speciality: "Sfilata, lookbook", phone: "+39 347 118 9043", ...terms("hourly", 65) },
-  { key: "aurora", name: "Aurora Conti", role: "model", speciality: "Commerciale, video", phone: "+39 340 772 1560", ...terms("hourly", 55) },
-  { key: "matteo", name: "Matteo Galli", role: "model", speciality: "Moda uomo", phone: "+39 338 905 3317", ...terms("hourly", 60) },
-  { key: "beatrice", name: "Beatrice Russo", role: "model", speciality: "Sfilata, beauty", phone: "+39 349 260 7784", ...terms("day", 50, 400) },
+  { key: "giulia", name: "Giulia Ferri", role: "model", speciality: "Editoriale, campagne", phone: "+39 333 410 2281", fee: 450 },
+  { key: "sofia", name: "Sofia Marino", role: "model", speciality: "Sfilata, lookbook", phone: "+39 347 118 9043", fee: 480 },
+  { key: "aurora", name: "Aurora Conti", role: "model", speciality: "Commerciale, video", phone: "+39 340 772 1560", fee: 380 },
+  { key: "matteo", name: "Matteo Galli", role: "model", speciality: "Moda uomo", phone: "+39 338 905 3317", fee: 420 },
+  { key: "beatrice", name: "Beatrice Russo", role: "model", speciality: "Sfilata, beauty", phone: "+39 349 260 7784", fee: 400 },
   { key: "luca", name: "Luca Bianchi", role: "technician", speciality: "Luci", phone: "+39 335 618 2209", ...terms("hourly", 38) },
   { key: "davide", name: "Davide Moretti", role: "technician", speciality: "Assistente fotografo", phone: "+39 331 447 9012", ...terms("hourly", 35) },
   { key: "chiara", name: "Chiara Esposito", role: "technician", speciality: "Trucco e parrucco", phone: "+39 346 553 1876", ...terms("hourly", 32) },
 ];
-const P = Object.fromEntries(PEOPLE.map((p) => [p.key, { ...p, id: rid("p") }]));
+// Models have a fee per day of a job (entered on the job, not on the person); technicians have rates.
+const P = Object.fromEntries(PEOPLE.map((p) => [p.key, { ...(p.fee ? terms("hourly", 0) : {}), ...p, id: rid("p") }]));
+const feeOf = (j, k) => P[k].fee * (j.to - j.from + 1);
 const pay = (p, h) => (p.payType === "day" ? p.dayRate : round2(h * p.rate));
 
 // [client, title, from, to, call, location, crew, billing, amount, invoiceStatus, hours by person (worked days only)]
@@ -78,14 +80,14 @@ await push(admin, PLACES.map((name) => ({ c: "places", id: rid("pl"), data: { na
 // People, with today's position for the ones not working today
 const workingToday = new Set(JOBS.filter((j) => j.from <= 0 && 0 <= j.to).flatMap((j) => j.crew));
 await push(admin, PEOPLE.map(({ key }) => {
-  const { id, ...p } = P[key]; delete p.key;
+  const { id, ...p } = P[key]; delete p.key; delete p.fee;
   return { c: "people", id, data: { ...p } };
 }));
 
 // Jobs
 await push(admin, JOBS.map((j) => ({ c: "jobs", id: j.id, data: {
   client: j.client, title: j.title, date: day(j.from), endDate: j.to > j.from ? day(j.to) : "", call: j.call, location: j.location, notes: "",
-  people: j.crew.map((k) => P[k].id), billing: j.billing, fee: j.billing === "flat" ? j.amount : 0, clientRate: j.billing === "hourly" ? j.amount : 0, invoiceStatus: j.inv, clientPaidAt: j.inv === "paid" ? day(-4) : "",
+  people: j.crew.map((k) => P[k].id), modelPay: Object.fromEntries(j.crew.filter((k) => P[k].fee).map((k) => [P[k].id, feeOf(j, k)])), billing: j.billing, fee: j.billing === "flat" ? j.amount : 0, clientRate: j.billing === "hourly" ? j.amount : 0, invoiceStatus: j.inv, clientPaidAt: j.inv === "paid" ? day(-4) : "",
 } })));
 
 // Hours on every past job day (and today), logged by the office: approved.
@@ -96,7 +98,7 @@ for (const j of JOBS) for (let d = j.from; d <= Math.min(j.to, 0); d++) for (con
   const { payType, rate, dayRate, halfDayRate, halfDayUnder, otAfter, otMult } = p;
   shifts.push({ c: "shifts", id: rid("s"), data: { personId: p.id, date: day(d), hours: h, payType, rate, dayRate, halfDayRate, halfDayUnder, otAfter, otMult,
     start: j.call, end: endOf(j.call, h), job: `${j.client} · ${j.title}`, location: j.location, jobId: j.id } });
-  (earned[j.id] ||= {})[k] = round2(((earned[j.id] || {})[k] || 0) + pay(p, h));
+  (earned[j.id] ||= {})[k] = p.fee ? feeOf(j, k) : round2(((earned[j.id] || {})[k] || 0) + pay(p, h));
 }
 await push(admin, shifts);
 

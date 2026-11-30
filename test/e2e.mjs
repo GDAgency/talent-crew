@@ -47,8 +47,9 @@ await step("office setup", async () => {
   ok("admin set up and signed in on office", true);
   ok("office lands on the calendar", await a.isVisible('[data-view="calendar"]'));
   await a.goto(ADMIN + "/#team"); await a.waitForSelector('[data-view="team"]:not([hidden])');
-  for (const [n, r, rate] of [["Martina Rossi", "model", "65"], ["Luca Bianchi", "technician", "38"]]) {
-    await a.click('.view-actions [data-act="add-person"]'); await a.fill("#pf-name", n); await a.selectOption("#pf-role", r); await a.fill("#pf-rate", rate);
+  for (const [n, r, rate] of [["Martina Rossi", "model", ""], ["Luca Bianchi", "technician", "38"]]) {
+    await a.click('.view-actions [data-act="add-person"]'); await a.fill("#pf-name", n); await a.selectOption("#pf-role", r);
+    if (rate) await a.fill("#pf-rate", rate); else ok("adding a model asks for no rate", await a.isHidden("#pf-rate") && await a.isHidden("#pf-paytype"));
     await a.click('#d-person [type="submit"]'); await a.waitForSelector("#d-person", hidden);
   }
   await synced(a);
@@ -119,8 +120,23 @@ await step("office approvals and pay", async () => {
   await a.screenshot({ path: OUT + "/05-office-approvals.png" });
   while (await a.locator('[data-act="q-approve"]').count()) { await a.locator('[data-act="q-approve"]').first().click(); await a.waitForTimeout(500); }
   await a.goto(ADMIN + "/#team"); await a.reload(); await a.waitForSelector("#app:not([hidden])"); await synced(a); await a.waitForTimeout(1000);
+  const recOnly = await a.textContent('.comp:has-text("Martina") .figs .v.owed');
+  ok("a model's hours alone earn nothing: only the receipt is owed", recOnly.replace(/[^0-9,]/g, "") === "22,40", recOnly);
+  // Her fee goes on the job; a job still to come isn't owed yet.
+  const addJob = async (name, off, fee) => {
+    await a.goto(ADMIN + "/#calendar"); await a.waitForSelector('[data-view="calendar"]:not([hidden])'); await a.click('[data-view="calendar"] [data-act="job-add"]'); await a.waitForSelector("#d-jobform[open]");
+    await a.fill("#jf-client", "Atelier QA"); await a.fill("#jf-name", name);
+    await a.fill("#jf-date", await a.evaluate((o) => { const d = new Date(); d.setDate(d.getDate() + o); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }, off));
+    await a.check(`#jf-people input[value="${ids["Luca Bianchi"]}"]`);
+    ok("technicians get no fee box on the job", await a.isHidden("#jf-pay-wrap"));
+    await a.uncheck(`#jf-people input[value="${ids["Luca Bianchi"]}"]`); await a.check(`#jf-people input[value="${ids["Martina Rossi"]}"]`);
+    await a.fill("#jf-pay input", fee); await a.locator("#jf-pay").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/05b-job-fee.png" });
+    await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden);
+  };
+  await addJob("Editoriale QA", -40, "877.50"); await addJob("Futuro QA", 60, "500");
+  await synced(a); await a.goto(ADMIN + "/#team"); await a.waitForSelector('[data-view="team"]:not([hidden])'); await a.waitForTimeout(600);
   const owed = await a.textContent('.comp:has-text("Martina") .figs .v.owed').catch(() => null);
-  ok("Martina owed = 13.5 h × €65 + €22.40 receipt = €899.90", !!owed && owed.includes("899,90"), owed);
+  ok("Martina owed = €877.50 job fee + €22.40 receipt = €899.90 (future job not yet)", !!owed && owed.includes("899,90"), owed);
   const photo = await a.evaluate(async () => {
     const j = await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json();
     const r = j.records.find((x) => x.c === "receipts"); const res = await fetch("api/photos/" + r.id); return [r.data.photoUploaded, res.status];
@@ -167,7 +183,16 @@ await step("privacy", async () => {
   ok("staff gets only her own payments", live(sr, "payments").length > 0 && live(sr, "payments").every((r) => r.data.personId === martina));
   const sl = live(sr, "people").find((r) => r.id === luca).data, sm = live(sr, "people").find((r) => r.id === martina).data;
   ok("staff sees Luca's name but not his rate", sl.name === "Luca Bianchi" && !("rate" in sl) && !("payType" in sl), Object.keys(sl));
-  ok("staff still sees her own rate", sm.rate === 65, sm.rate);
+  ok("staff gets her own job fees", live(sr, "jobs").some((r) => r.data.modelPay?.[martina] === 877.5) && sm.rate === 0);
+  ok("staff gets nobody else's job fee", live(sr, "jobs").every((r) => Object.keys(r.data.modelPay || {}).every((k) => k === martina)));
+  const forged = await s.evaluate(async (pid) => {
+    const id = "qa-forged-1", post = async (b) => (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: JSON.stringify(b) })).json();
+    await post({ since: 1e15, changes: [{ c: "shifts", id, data: { id, personId: pid, date: "2020-01-01", hours: 1, rate: 999, updatedAt: Date.now() } }] });
+    const r = (await post({ since: 0, changes: [] })).records.find((x) => x.id === id);
+    await post({ since: 1e15, changes: [{ c: "shifts", id, data: { ...r.data, deleted: true, updatedAt: Date.now() + 5 } }] });
+    return r.data.rate;
+  }, martina);
+  ok("server puts no rate on a model's hours", forged === 0, forged);
   ok("agency address is a saved place", live(sr, "places").some((r) => r.data.name === "Piazza Duomo 20, Milano"));
   ok("staff has no Payments tab", await s.evaluate(() => !document.querySelector('.nav a[data-tab="payments"]').offsetParent));
   await s.goto(TEAM + "/#team"); await s.waitForSelector('[data-view="team"]:not([hidden])'); await s.waitForTimeout(1200);
@@ -328,7 +353,7 @@ await step("sign-up and customers", async () => {
   await again(cp);
   ok("customer sees the people sent", (await main(cp)).includes("Luca Bianchi") && (await main(cp)).includes("Martina Rossi") && (await main(cp)).includes("Tecnico"));
   ok("customer sees it is not paid yet", (await main(cp)).includes("Non ancora fatturato"));
-  ok("customer gets no rates or hours", !(await cp.evaluate(async () => JSON.stringify(await (await fetch("api/client/overview")).json()))).match(/"rate"|dayRate|"hours"|crewPaid|clientRate/));
+  ok("customer gets no rates or hours", !(await cp.evaluate(async () => JSON.stringify(await (await fetch("api/client/overview")).json()))).match(/"rate"|dayRate|"hours"|crewPaid|clientRate|modelPay/));
 
   await a.click('#job-seg [data-jv="list"]'); await a.waitForTimeout(300); await a.click('.jcard:has-text("Shooting primavera")'); await a.waitForSelector("#d-job[open]");
   await a.click('.settle [data-act="job-inv"][data-v="paid"]'); await a.waitForTimeout(500); await a.keyboard.press("Escape"); await synced(a);

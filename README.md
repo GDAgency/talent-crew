@@ -44,16 +44,16 @@ docker compose up -d --build
 | Photograph and add receipts | ✓ | ✓ |
 | Update anyone's location | ✓ | ✓ |
 | Edit or delete their own entries | ✓ | ✓ |
-| Add people, set pay terms (hourly or day rate, half day, overtime) | | ✓ |
+| Add people, set technicians' pay terms (hourly or day rate, half day, overtime) | | ✓ |
 | Record payments, mark receipts reimbursed | | ✓ |
 | See jobs and log hours from a booking | ✓ | ✓ |
-| Book jobs, client fees and rates, invoice status, margins | | ✓ |
+| Book jobs, what each model is paid for the job, client fees and rates, invoice status, margins | | ✓ |
 | View and download statements (CSV, printable HTML) | ✓ | ✓ |
 | Create logins, reset passwords | | ✓ |
 
 The server checks these rules itself, so a staff account can't change rates or payments, even from an old or modified copy of the app.
 
-**Amount owed** = pay for the hours worked − wages paid + receipts not yet reimbursed. Pay is hours × hourly rate, or a day rate per shift (optionally a half-day rate for short shifts), plus any overtime past a set number of hours in one shift at a multiplier of the hourly rate. Each shift keeps the terms it was logged under, so changing a rate never rewrites past pay.
+**Amount owed** = job fees and pay for the hours worked − wages paid + receipts not yet reimbursed. Models are paid per job: the fee for each booked model is entered on the job, becomes owed on the job's last day, and covers all their hours on it. (Hours models logged under an hourly or day rate before job fees existed keep that pay, unless a fee is entered on their job.) Technicians are paid for their hours: hours × hourly rate, or a day rate per shift (optionally a half-day rate for short shifts), plus any overtime past a set number of hours in one shift at a multiplier of the hourly rate. Each shift keeps the terms it was logged under, so changing a rate never rewrites past pay.
 
 **Statements**: from a person's page or Payments → Statements, pick a month or dates to see the opening balance, each shift with its pay, receipts, payments and the closing balance. Download it as CSV or as a printable HTML file, or print it (A4). "Everyone · CSV" gives one row per person for the period, for the accountant.
 

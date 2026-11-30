@@ -295,7 +295,9 @@ function forceShiftTerms(prev, data) {
   }
   const rec = q.getRec.get("people", String(data.personId ?? ""));
   if (!rec || rec.deleted) return false;
-  Object.assign(data, payTermsOf(JSON.parse(rec.data)));
+  // Models are paid the fee on the job, so their hours carry no rate.
+  const person = JSON.parse(rec.data);
+  Object.assign(data, payTermsOf(person.role === "technician" ? person : {}));
   return true;
 }
 
@@ -322,6 +324,9 @@ function redactFor(user, c, data) {
   if (c === "jobs") {
     const out = { ...data };
     for (const k of JOB_MONEY_FIELDS) delete out[k];
+    // Of what the models are paid for the job, only their own.
+    const fee = user.person_id ? out.modelPay?.[user.person_id] : undefined;
+    if (fee === undefined) delete out.modelPay; else out.modelPay = { [user.person_id]: fee };
     return out;
   }
   if (c === "people" && !ownsPerson(user, data.id)) {

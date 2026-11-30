@@ -259,9 +259,10 @@
       <div class="field"><label for="pf-name">Nome e cognome</label><input id="pf-name" autocomplete="off" required></div>
       <div class="grid2">
         <div class="field"><label for="pf-role">Ruolo</label><select id="pf-role"><option value="model">Modello/a</option><option value="technician">Tecnico</option></select></div>
-        <div class="field"><label for="pf-paytype">Pagato</label><select id="pf-paytype"><option value="hourly">A ore</option><option value="day">A giornata</option></select></div>
+        <div class="field" id="pf-paytype-wrap"><label for="pf-paytype">Pagato</label><select id="pf-paytype"><option value="hourly">A ore</option><option value="day">A giornata</option></select></div>
       </div>
-      <fieldset class="terms">
+      <p class="hint" id="pf-jobpay">Il compenso dei modelli si indica su ogni lavoro.</p>
+      <fieldset class="terms" id="pf-terms-wrap">
         <legend>Condizioni di pagamento</legend>
         <div class="grid2">
           <div class="field" id="pf-day-wrap" hidden><label for="pf-dayrate">Tariffa giornaliera</label><input id="pf-dayrate" class="money-in" type="number" min="0" step="0.01" inputmode="decimal"></div>
@@ -476,6 +477,7 @@
       </div>
       <div class="field"><label for="jf-loc">Posizione</label><input id="jf-loc" placeholder="Piazza Duomo 20, Milano" autocomplete="off"></div>
       <div class="field"><span class="lbl">Prenotati</span><div class="pick" id="jf-people"></div></div>
+      <fieldset class="terms" id="jf-pay-wrap" hidden><legend>Compenso dei modelli per questo lavoro</legend><div class="payrows" id="jf-pay"></div><p class="hint">Totale per tutto il lavoro, qualunque siano le ore. Vuoto: da decidere.</p></fieldset>
       <details class="more admin-money" id="jf-more"><summary>Fatturazione al cliente</summary>
       <div class="grid2">
         <div class="field"><label for="jf-billing">Il cliente paga</label><select id="jf-billing"><option value="flat">Un compenso fisso</option><option value="hourly">Per ora lavorata</option></select></div>

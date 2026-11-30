@@ -53,11 +53,12 @@ const used = new Set();
 const fullName = (first) => { for (;;) { const n = `${pick(first)} ${pick(S)}`; if (!used.has(n)) { used.add(n); return n; } } };
 const terms = (payType, rate, dayRate) => ({ payType, rate, dayRate, halfDayRate: payType === "day" ? Math.round(dayRate * 0.6 / 10) * 10 : 0, halfDayUnder: payType === "day" ? 5 : 0, otAfter: payType === "hourly" && chance(0.3) ? 8 : 0, otMult: 1.25 });
 
-const people = [];
+const people = [], fees = new Map(); // fees: what a model gets per day of a job (entered on each job)
 for (let i = 0; i < N_MODELS; i++) {
-  const woman = chance(0.72), day = chance(0.35), rate = int(10, 18) * 5;
+  const woman = chance(0.72);
   people.push({ id: rid("p"), name: fullName(woman ? F : M), role: "model", speciality: woman ? pick(MODEL_SPEC.filter((s) => s !== "Moda uomo")) : pick(["Moda uomo", "Editoriale", "Commerciale", "Sfilata", "Campagne", "Video"]),
-    phone: phone(), notes: chance(0.25) ? pick(["Altezza 178", "Altezza 175, taglia 38", "Altezza 186, taglia 48", "Disponibile anche all'estero", "Patente B", "Inglese e francese", "Solo weekend fino a giugno"]) : "", ...terms(day ? "day" : "hourly", rate, day ? int(35, 75) * 10 : 0) });
+    phone: phone(), notes: chance(0.25) ? pick(["Altezza 178", "Altezza 175, taglia 38", "Altezza 186, taglia 48", "Disponibile anche all'estero", "Patente B", "Inglese e francese", "Solo weekend fino a giugno"]) : "", ...terms("hourly", 0, 0), otAfter: 0 });
+  fees.set(people.at(-1).id, int(35, 75) * 10);
 }
 for (let i = 0; i < N_TECHS; i++) {
   const spec = pick(TECH_SPEC), rate = int(5, 10) * 5, day = chance(0.25);
@@ -87,7 +88,8 @@ for (let from = -42; from <= 30; from++) {
     const crew = [...take(models, nm, from, to), ...take(techs, nt, from, to)];
     if (crew.length < 2) continue;
     const flat = chance(0.7);
-    jobs.push({ id: rid("j"), client: pick(CLIENTS), title: `${title} ${pick(SEASONS)}`, from, to, call: pick(CALLS), location: pick(PLACES), crew, billing: flat ? "flat" : "hourly",
+    const modelPay = Object.fromEntries(crew.filter((p) => fees.has(p.id)).map((p) => [p.id, fees.get(p.id) * (len + 1)]));
+    jobs.push({ id: rid("j"), client: pick(CLIENTS), title: `${title} ${pick(SEASONS)}`, from, to, call: pick(CALLS), location: pick(PLACES), crew, modelPay, billing: flat ? "flat" : "hourly",
       amount: flat ? Math.round(crew.length * int(450, 1100) * (len + 1) / 100) * 100 : int(12, 25) * 10 });
   }
 }
@@ -104,7 +106,7 @@ for (const j of jobs) {
     const { payType, rate, dayRate, halfDayRate, halfDayUnder, otAfter, otMult } = p;
     shifts.push({ c: "shifts", id: rid("s"), data: { personId: p.id, date: day(d), hours: h, payType, rate, dayRate, halfDayRate, halfDayUnder, otAfter, otMult,
       start: j.call, end: endOf(j.call, h), job: `${j.client} · ${j.title}`, location: j.location, jobId: j.id, ...(d >= -3 && chance(0.3) ? { approval: "pending" } : {}) } });
-    (earned[j.id] ||= {})[p.id] = round2((earned[j.id][p.id] || 0) + payOf(p, h));
+    (earned[j.id] ||= {})[p.id] = j.modelPay[p.id] ?? round2((earned[j.id][p.id] || 0) + payOf(p, h));
     if (chance(0.12)) { const [category, what, lo, hi] = pick(CATS); receipts.push({ c: "receipts", id: rid("r"), data: { personId: p.id, date: day(d), category, amount: round2(int(lo * 10, hi * 10) / 10), description: `${what} · ${j.client}`, jobId: j.id, status: "pending", hasPhoto: false } }); }
   }
   // Settle by age: over 3 weeks ago paid and archived, 1–3 weeks mostly paid, last week open.
@@ -132,7 +134,7 @@ const today = new Set(jobs.filter((j) => j.from <= 0 && 0 <= j.to).flatMap((j) =
 await push(admin, people.map(({ id, ...p }) => ({ c: "people", id, data: { ...p, ...(today.has(id) ? { location: jobs.find((j) => j.from <= 0 && 0 <= j.to && j.crew.some((x) => x.id === id)).location, locationAt: Date.now() } : chance(0.1) ? { location: HQ, locationAt: Date.now() - int(1, 5) * 36e5 } : {}) } })));
 await push(admin, jobs.map((j) => ({ c: "jobs", id: j.id, data: {
   client: j.client, title: j.title, date: day(j.from), endDate: j.to > j.from ? day(j.to) : "", call: j.call, location: j.location, notes: "",
-  people: j.crew.map((p) => p.id), billing: j.billing, fee: j.billing === "flat" ? j.amount : 0, clientRate: j.billing === "hourly" ? j.amount : 0,
+  people: j.crew.map((p) => p.id), modelPay: j.modelPay, billing: j.billing, fee: j.billing === "flat" ? j.amount : 0, clientRate: j.billing === "hourly" ? j.amount : 0,
   crewInvoice: j.fatture || {}, invoiceStatus: j.inv, clientPaidAt: j.inv === "paid" ? day(Math.min(-1, j.to + 14)) : "", ...(j.archived ? { archived: true, archivedAt: day(Math.min(-1, j.to + 20)) } : {}),
 } })));
 await push(admin, shifts);

@@ -414,6 +414,7 @@
     if (ui.tab === "hours") { renderQueue(); renderHours(); }
     if (ui.tab === "receipts") renderReceipts();
     if (ui.tab === "payments") renderPayments();
+    if (ui.tab === "agency") renderAgency(bal);
     if (ui.tab === "settings") renderSettings();
     renderJobsHook(); // jobs view + open job sheet
     if ($("#d-detail").open && detailId) renderDetail(detailId);
@@ -2109,6 +2110,142 @@ ${docCss()}
       }).join("")}</div>`;
   }
 
+  // ---------- Agency (admins): what clients owe us, what we paid out, profit ----------
+  const agUI = { period: matchMedia("(max-width: 820px)").matches ? "6" : "12", show: "due" };
+  const noAmount = (j) => !(Number(j.billing === "hourly" ? j.clientRate : j.fee) > 0);
+  const jobDone = (j) => !!j.date && jobEnd(j) <= isoDay();
+  const AG = [["got", "Incassato dai clienti"], ["due", "Ancora da incassare"], ["out", "Pagato alla squadra"], ["profit", "Profitto"]];
+  function agPeriod() {
+    const now = new Date(), key = (y, m) => isoMonth(new Date(y, m, 1));
+    if (agUI.period.length === 4) {
+      const y = Number(agUI.period), last = y === now.getFullYear() ? now.getMonth() : 11;
+      return Array.from({ length: last + 1 }, (_, m) => key(y, m));
+    }
+    const n = Number(agUI.period);
+    return Array.from({ length: n }, (_, i) => key(now.getFullYear(), now.getMonth() - n + 1 + i));
+  }
+  // One row per month. Jobs count in the month they end (so their costs and the models' fees are in);
+  // hours and receipts on no job are costs in their own month; money out is by the day it left.
+  function agMonths(keys) {
+    const rows = new Map(keys.map((k) => [k, { k, got: 0, due: 0, out: 0, profit: 0 }]));
+    const at = (d) => rows.get((d || "").slice(0, 7));
+    const known = new Set(state.jobs.map((j) => j.id));
+    for (const j of state.jobs) {
+      const r = jobDone(j) && at(jobEnd(j)); if (!r) continue;
+      const mm = jobMoney(j);
+      r[invOf(j) === "paid" ? "got" : "due"] += mm.billed; r.profit += mm.margin;
+    }
+    for (const s of state.shifts) if (counts(s) && !known.has(s.jobId)) { const r = at(s.date); if (r) r.profit -= shiftCost(s); }
+    for (const x of state.receipts) if (!known.has(x.jobId)) { const r = at(x.date); if (r) r.profit -= Number(x.amount) || 0; }
+    const inPayment = new Set(state.payments.flatMap((p) => p.receiptIds || []));
+    for (const p of state.payments) { const r = at(p.date); if (r) r.out += (Number(p.amount) || 0) + (Number(p.receiptsAmount) || 0); }
+    for (const x of state.receipts) if (x.status === "reimbursed" && !inPayment.has(x.id)) { const r = at(x.reimbursedAt || x.date); if (r) r.out += Number(x.amount) || 0; }
+    for (const r of rows.values()) for (const [f] of AG) r[f] = round2(r[f]);
+    return [...rows.values()];
+  }
+  function renderAgency(bal) {
+    if (!isAdmin()) return;
+    let due = 0, toInv = 0, nToInv = 0, ahead = 0, nAhead = 0, noAmt = 0, crew = 0, nCrew = 0;
+    const by = new Map();
+    for (const j of state.jobs) {
+      const name = (j.client || "").trim() || "Nessun cliente", k = name.toLowerCase(), mm = jobMoney(j), paid = invOf(j) === "paid", done = jobDone(j);
+      if (!by.has(k)) by.set(k, { name, jobs: [], due: 0, got: 0, ahead: 0, crew: 0, miss: 0 });
+      const c = by.get(k);
+      c.jobs.push({ j, mm, paid, done });
+      if (paid) c.got += mm.billed; else if (done) { c.due += mm.billed; due += mm.billed; } else { c.ahead += mm.billed; ahead += mm.billed; nAhead++; }
+      if (!paid && done && mm.billed > 0.004 && invOf(j) === "not invoiced") { toInv += mm.billed; nToInv++; }
+      if (!paid && noAmount(j)) { c.miss++; noAmt++; }
+      c.crew += crewPay(j).reduce((t, x) => t + (x.idle ? 0 : x.due), 0);
+    }
+    for (const b of bal.values()) if (b.owed > 0.004) { crew += b.owed; nCrew++; }
+    $("#ag-now").innerHTML = `<div class="summary">
+      <div><span class="eyebrow">I clienti ci devono</span><span class="big ${due > 0.004 ? "" : "zero"}">${money(due)}</span><span class="note">lavori conclusi e non ancora pagati</span></div>
+      <div><span class="eyebrow">Di cui da fatturare</span><span class="mid">${money(toInv)}</span><span class="note">${nToInv} ${nToInv === 1 ? "lavoro" : "lavori"}</span></div>
+      <div><span class="eyebrow">In arrivo</span><span class="mid">${money(ahead)}</span><span class="note">${nAhead} ${nAhead === 1 ? "lavoro non concluso" : "lavori non conclusi"}</span></div>
+      <div><span class="eyebrow">Dobbiamo alla squadra</span><span class="mid">${money(crew)}</span><span class="note">${nCrew} ${nCrew === 1 ? "persona" : "persone"}, ricevute comprese</span></div>
+    </div>${noAmt ? `<p class="ag-miss">${noAmt === 1 ? "1 lavoro non ha ancora l'importo del cliente" : `${noAmt} lavori non hanno ancora l'importo del cliente`}: finché manca, il totale è più basso del reale.</p>` : ""}`;
+    renderTrend();
+    $$("#ag-seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.ag === agUI.show)));
+    const list = [...by.values()].filter((c) => agUI.show === "all" || c.due > 0.004 || c.miss).sort((a, b) => b.due - a.due || a.name.localeCompare(b.name, locale));
+    const row = ({ j, mm, paid, done }) => `<div class="ag-job"><button class="cj" type="button" data-act="job-open" data-id="${j.id}">
+        <span class="cj-t"><span class="cj-d">${jobRange(j)}${done ? "" : " · non concluso"}</span>${esc(j.title || "Lavoro senza titolo")}</span>
+        <span class="cj-r">${noAmount(j) ? "" : `<span class="cj-m">${billedLabel(j, mm)}</span>`}${clientPill(j)}</span></button>
+      ${paid || j.archived ? "" : `<span class="ag-acts">${noAmount(j) ? `<button class="btn sm" type="button" data-act="job-edit" data-id="${j.id}">Inserisci importo</button>` : `${invOf(j) === "not invoiced" ? `<button class="btn quiet sm" type="button" data-act="job-inv" data-v="invoiced" data-id="${j.id}">Fatturato</button>` : ""}<button class="btn sm" type="button" data-act="job-inv" data-v="paid" data-id="${j.id}">Ha pagato</button>`}</span>`}</div>`;
+    $("#ag-clients").innerHTML = list.length ? `<div class="clients">${list.map((c) => {
+      const jobs = c.jobs.filter((x) => agUI.show === "all" || (!x.paid && (x.done || noAmount(x.j)))).sort((a, b) => byStart(b.j, a.j));
+      return `<article class="client"><div class="client-head"><h3>${esc(c.name)}</h3><span>${c.ahead > 0.004 ? `+ ${money(c.ahead)} in arrivo` : ""}</span></div>
+        <div class="figs">
+          <div><span class="k">Ci deve</span><span class="v ${c.due > 0.004 ? "owed" : "zero"}">${money(c.due)}</span></div>
+          <div><span class="k">Ci ha pagato</span><span class="v">${money(c.got)}</span></div>
+          <div><span class="k">Noi alla squadra</span><span class="v">${money(c.crew)}</span></div>
+        </div><div class="cjobs">${jobs.map(row).join("")}</div></article>`;
+    }).join("")}</div>` : state.jobs.length ? empty("Niente da incassare", "Tutti i lavori conclusi sono stati pagati dai clienti.") : empty("Ancora nessun lavoro", "Aggiungi un lavoro e indica quanto paga il cliente: qui vedrai quanto ti deve.", "job-add", "Nuovo lavoro");
+  }
+  let agRows = [];
+  function renderTrend() {
+    const now = new Date().getFullYear(), sel = $("#ag-period");
+    const years = [...new Set([String(now), ...state.jobs.map(jobEnd), ...state.payments.map((p) => p.date || ""), ...state.shifts.map((s) => s.date || ""), ...state.receipts.map((r) => r.date || "")].map((d) => d.slice(0, 4)))].filter((y) => /^\d{4}$/.test(y) && Number(y) <= now).sort().reverse();
+    const opts = `<option value="6">Ultimi 6 mesi</option><option value="12">Ultimi 12 mesi</option>` + years.map((y) => `<option value="${y}">${y}</option>`).join("");
+    if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; }
+    sel.value = agUI.period;
+    const rows = (agRows = agMonths(agPeriod())), tot = (f) => round2(rows.reduce((a, r) => a + r[f], 0));
+    $("#ag-legend").innerHTML = `<ul class="ag-legend">${AG.map(([f, l]) => `<li><i class="k-${f}"></i><span>${l}</span><b>${money(tot(f))}</b></li>`).join("")}</ul>`;
+    $("#ag-table-in").innerHTML = `<div class="tablebox"><table><thead><tr><th>Mese</th>${AG.map(([, l]) => `<th class="n">${l}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr><td>${monthName(r.k)}</td>${AG.map(([f]) => `<td class="n">${money(r[f])}</td>`).join("")}</tr>`).join("")}</tbody><tfoot><tr><td>Totale</td>${AG.map(([f]) => `<td class="n">${money(tot(f))}</td>`).join("")}</tr></tfoot></table></div>`;
+    $("#ag-tip").hidden = true;
+    drawTrend();
+  }
+  // Grouped bars per month on one scale: clients (collected, then still due on top), paid out, profit.
+  function drawTrend() {
+    const el = $("#ag-plot"), rows = agRows, W = el.clientWidth;
+    if (!W || !rows.length) return;
+    if (!rows.some((r) => AG.some(([f]) => Math.abs(r[f]) > 0.004))) { el.innerHTML = `<p class="muted ag-none">Ancora nessun importo in questo periodo. Il grafico si riempie con i lavori conclusi e i pagamenti.</p>`; return; }
+    const H = 250, L = 54, R = 6, T = 10, B = 26;
+    const max = Math.max(0, ...rows.flatMap((r) => [r.got + r.due, r.out, r.profit])), min = Math.min(0, ...rows.map((r) => r.profit));
+    const raw = (max - min) / 4, p10 = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map((x) => x * p10).find((x) => x >= raw);
+    const hi = Math.ceil(max / step) * step, lo = Math.floor(min / step) * step;
+    const y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B), band = (W - L - R) / rows.length;
+    const bw = Math.max(3, Math.min(18, (band * 0.76 - 4) / 3)), gw = bw * 3 + 4;
+    const short = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 });
+    // A bar from v0 to v1, rounded at its far end only.
+    const bar = (x, v0, v1, cls, round = true) => {
+      const a = y(v0), b = y(v1), h = Math.abs(a - b); if (h < 0.5) return "";
+      const r = round ? Math.min(4, bw / 2, h) : 0, d = b < a ? 1 : -1;
+      return `<path class="${cls}" d="M${x} ${a}V${b + d * r}Q${x} ${b} ${x + r} ${b}H${x + bw - r}Q${x + bw} ${b} ${x + bw} ${b + d * r}V${a}Z"/>`;
+    };
+    const ticks = []; for (let i = 0; lo + i * step <= hi + step / 1e6; i++) ticks.push(lo + i * step);
+    const every = Math.ceil(34 / band);
+    el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="group" aria-label="Per mese: incassato e da incassare dai clienti, pagato alla squadra, profitto">
+      ${ticks.map((v) => `<line class="${Math.abs(v) < step / 1e6 ? "ax" : "gr"}" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${short.format(v)}</text>`).join("")}
+      ${rows.map((r, i) => {
+        const x0 = L + band * i, x = x0 + (band - gw) / 2, gap = r.got > 0.004 && r.due > 0.004 ? Math.min(2, y(r.got) - y(r.got + r.due)) : 0;
+        const lift = gap / (H - T - B) * (hi - lo);
+        return `<g class="ag-m" data-i="${i}" tabindex="0" role="img" aria-label="${monthName(r.k)}: ${AG.map(([f, l]) => `${l} ${money(r[f])}`).join(", ")}">
+          <rect class="hit" x="${x0}" y="${T}" width="${band}" height="${H - T}"/>
+          ${bar(x, 0, r.got, "k-got", r.due < 0.005)}${bar(x, r.got + lift, r.got + r.due, "k-due")}${bar(x + bw + 2, 0, r.out, "k-out")}${bar(x + 2 * bw + 4, 0, r.profit, "k-profit")}
+          ${(rows.length - 1 - i) % every ? "" : `<text x="${x0 + band / 2}" y="${H - 7}" text-anchor="middle">${new Date(r.k + "-01T12:00").toLocaleDateString(locale, { month: "short" })}</text>`}
+        </g>`;
+      }).join("")}</svg>`;
+  }
+  function agTip(g) {
+    const tip = $("#ag-tip"), r = g && agRows[Number(g.dataset.i)];
+    if (!r) { tip.hidden = true; return; }
+    tip.innerHTML = `<b>${monthName(r.k)}</b>${AG.map(([f, l]) => `<div><i class="k-${f}"></i><strong>${money(r[f])}</strong><span>${l}</span></div>`).join("")}`;
+    tip.hidden = false;
+    const box = tip.parentElement.getBoundingClientRect(), m = g.getBoundingClientRect(), w = tip.offsetWidth;
+    let x = m.right - box.left + 4; if (x + w > box.width - 8) x = m.left - box.left - w - 4;
+    tip.style.left = `${Math.max(8, Math.min(x, box.width - w - 8))}px`; tip.style.top = `${m.top - box.top + 8}px`;
+  }
+  for (const ev of ["pointerover", "focusin", "click"]) $("#ag-plot").addEventListener(ev, (e) => agTip(e.target.closest(".ag-m")));
+  for (const ev of ["pointerleave", "focusout"]) $("#ag-plot").addEventListener(ev, () => agTip(null));
+  $("#ag-plot").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") return agTip(null);
+    const g = e.target.closest(".ag-m"), d = e.key === "ArrowRight" ? "nextElementSibling" : e.key === "ArrowLeft" ? "previousElementSibling" : "";
+    if (g && d && g[d]?.classList.contains("ag-m")) { e.preventDefault(); g[d].focus(); }
+  });
+  $("#ag-period").addEventListener("change", (e) => { agUI.period = e.target.value; renderTrend(); });
+  $("#ag-seg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { agUI.show = b.dataset.ag; render(); } });
+  window.addEventListener("resize", () => { if (me && ui.tab === "agency" && isAdmin()) { agTip(null); drawTrend(); } });
+
   // Job sheet
   function renderJob(id) {
     const j = state.jobs.find((x) => x.id === id);
@@ -2214,7 +2351,6 @@ ${docCss()}
     const amt = j.billing === "hourly" ? j.clientRate : j.fee;
     $("#jf-amount").value = amt ? amt : "";
     $("#jf-inv").value = invOf(j);
-    $("#jf-more").open = !!amt || invOf(j) !== "not invoiced";
     $("#jf-clients").innerHTML = [...new Set(state.jobs.map((x) => (x.client || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, locale)).map((c) => `<option value="${esc(c)}"></option>`).join("");
     jfPay = new Map(Object.entries(j.modelPay || {}).map(([k, v]) => [k, v == null ? "" : String(v)]));
     pickPeople(new Set(j.people || []));
@@ -2714,11 +2850,11 @@ ${docCss()}
   $("#cal-role").addEventListener("change", (e) => { cui.role = e.target.value; renderCalendar(); });
 
   // ---------- Routing ----------
-  const TABS = ["calendar", "team", "hours", "receipts", "payments", "settings", "me"];
+  const TABS = ["calendar", "team", "hours", "receipts", "payments", "agency", "settings", "me"];
   function route() {
     let h = location.hash.slice(1);
     if (h === "jobs") { cui.view = "list"; h = "calendar"; history.replaceState(null, "", "#calendar"); }
-    if (h === "payments" && !isAdmin()) h = ""; // staff see their payments on their own page
+    if ((h === "payments" || h === "agency") && !isAdmin()) h = ""; // staff see their payments on their own page
     // Office lands on the calendar, linked staff on their own page.
     ui.tab = TABS.includes(h) ? h : isAdmin() ? "calendar" : staffMe() ? "me" : "team";
     $$(".nav a, .gear").forEach((a) => (a.dataset.tab === ui.tab || (a.dataset.tab === "team" && ui.tab === "me") ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
@@ -2922,7 +3058,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=5"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=6"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

@@ -172,6 +172,34 @@ await step("cross-site", async () => {
   ok("phone page has no sideways scroll", (await s.evaluate(() => document.documentElement.scrollWidth)) <= 390);
 });
 
+// ---------- Agency: client side of the money ----------
+await step("agency", async () => {
+  const digits = (t) => t.replace(/[^0-9,-]/g, "");
+  const open = async () => { await a.goto(ADMIN + "/#agency"); await a.waitForSelector('[data-view="agency"]:not([hidden])'); await a.waitForTimeout(500); };
+  await open();
+  ok("agency tab flags jobs with no client amount", (await a.textContent("#ag-now")).includes("2 lavori non hanno"), await a.textContent("#ag-now"));
+  const job = '.ag-job:has-text("Editoriale QA")';
+  await a.click(`${job} [data-act="job-edit"]`); await a.waitForSelector("#d-jobform[open]");
+  ok("client amount is in plain sight on the job form", await a.isVisible("#jf-amount"));
+  await a.fill("#jf-amount", "1500"); await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden); await a.waitForTimeout(400);
+  ok("clients owe us 1500 (not the model's 877.50)", digits(await a.textContent("#ag-now .big")) === "1500,00", await a.textContent("#ag-now .big"));
+  const leg = async () => (await a.$$eval(".ag-legend b", (e) => e.map((x) => x.textContent))).map(digits);
+  let l = await leg();
+  ok("graph totals: collected 0, due 1500, paid out 899.90, profit 1500 − 877.50 − 22.40 − Luca's 6 h × 38", JSON.stringify(l) === JSON.stringify(["0,00", "1500,00", "899,90", "372,10"]), l);
+  ok("graph draws the due, paid-out and profit bars", (await a.locator("#ag-plot path.k-due").count()) === 1 && (await a.locator("#ag-plot path.k-out").count()) === 1 && (await a.locator("#ag-plot path.k-profit").count()) >= 1);
+  await a.hover("#ag-plot .ag-m:last-of-type"); ok("hovering a month shows its numbers", (await a.textContent("#ag-tip")).includes("Pagato alla squadra") && await a.isVisible("#ag-tip"));
+  await a.screenshot({ path: OUT + "/06b-agency.png", fullPage: true });
+  await a.click(`${job} [data-act="job-inv"][data-v="paid"]`); await a.waitForTimeout(500); l = await leg();
+  ok("client paid: moves from due to collected, profit unchanged", l[0] === "1500,00" && l[1] === "0,00" && l[3] === "372,10", l);
+  await a.click('#ag-seg [data-ag="all"]'); ok("Tutti lists the paid client job", (await a.textContent("#ag-clients")).includes("Editoriale QA"));
+  await a.setViewportSize({ width: 390, height: 844 }); await a.waitForTimeout(400);
+  ok("agency on a phone: no sideways scroll", (await a.evaluate(() => document.documentElement.scrollWidth)) <= 390);
+  await a.screenshot({ path: OUT + "/06c-agency-phone.png", fullPage: true }); await a.setViewportSize({ width: 1360, height: 860 }); await synced(a);
+  await s.goto(TEAM + "/#agency"); await s.reload(); await s.waitForSelector("#app:not([hidden])"); await s.waitForTimeout(800);
+  ok("staff can't open the agency tab", await s.isHidden('[data-view="agency"]') && await s.isHidden('.nav a[data-tab="agency"]'));
+  ok("staff get no client amounts", await s.evaluate(async () => !JSON.stringify((await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records.filter((r) => r.c === "jobs")).match(/"fee"|clientRate|invoiceStatus/)));
+});
+
 // ---------- Staff see only their own money ----------
 await step("privacy", async () => {
   const sync0 = (pg) => pg.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);

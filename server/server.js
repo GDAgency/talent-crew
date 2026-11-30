@@ -647,8 +647,9 @@ function serveStatic(req, res, urlPath) {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return fail(res, 404, "Non trovato");
     const ext = path.extname(file);
-    // Shell files revalidate every time; the service worker keeps the offline copy.
-    const cache = ext === ".png" || ext === ".svg" ? "public, max-age=86400" : "no-cache";
+    // Shell files always come from here; the service worker keeps the offline copy. "private, no-store"
+    // because Cloudflare turns a plain no-cache on .js/.css into four hours of browser caching.
+    const cache = ext === ".png" || ext === ".svg" ? "public, max-age=86400" : "private, no-store";
     res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Content-Length": st.size, "Cache-Control": cache });
     if (req.method === "HEAD") return res.end();
     fs.createReadStream(file).pipe(res);

@@ -2921,7 +2921,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=4"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

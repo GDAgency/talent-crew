@@ -2,13 +2,13 @@
    on the device so the app opens and works with no signal. */
 // Paths are relative to where this file is served: / for the public site, /admin/ for the office.
 const BASE = new URL("./", self.location).pathname;
-const SHELL_CACHE = "tc-shell-v3";
+const SHELL_CACHE = "tc-shell-v4";
 const PHOTO_CACHE = "tc-photos-v1";
 const SHELL = [
   "./",
   "index.html",
-  "app.js",
-  "styles.css",
+  "app.js?v=4", // same ?v= as in index.html
+  "styles.css?v=4",
   "manifest.webmanifest",
   "icons/icon.svg",
   "icons/icon-192.png",
@@ -26,7 +26,7 @@ const SHELL = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -66,7 +66,7 @@ self.addEventListener("fetch", (e) => {
     const cache = await caches.open(SHELL_CACHE);
     const key = req.mode === "navigate" ? new URL("index.html", self.registration.scope).href : req;
     const hit = await cache.match(key);
-    const refresh = fetch(req).then((res) => { if (res.ok) cache.put(key, res.clone()); return res; }).catch(() => null);
+    const refresh = fetch(req.url, { cache: "no-cache", credentials: "same-origin" }).then((res) => { if (res.ok) cache.put(key, res.clone()); return res; }).catch(() => null);
     if (hit) { e.waitUntil(refresh); return hit; }
     return (await refresh) || new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } });
   })());

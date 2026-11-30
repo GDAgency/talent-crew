@@ -2,13 +2,13 @@
    on the device so the app opens and works with no signal. */
 // Paths are relative to where this file is served: / for the public site, /admin/ for the office.
 const BASE = new URL("./", self.location).pathname;
-const SHELL_CACHE = "tc-shell-v7";
+const SHELL_CACHE = "tc-shell-v8";
 const PHOTO_CACHE = "tc-photos-v1";
 const SHELL = [
   "./",
   "index.html",
-  "app.js?v=7", // same ?v= as in index.html
-  "styles.css?v=7",
+  "app.js?v=8", // same ?v= as in index.html
+  "styles.css?v=8",
   "manifest.webmanifest",
   "icons/icon.svg",
   "icons/icon-192.png",

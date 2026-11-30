@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Lumia">
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=7">
-<script src="app.js?v=7" defer></script>
+<link rel="stylesheet" href="styles.css?v=8">
+<script src="app.js?v=8" defer></script>
 </head>
 <body>
 
@@ -259,11 +259,18 @@
       </div>
       <div id="ag-now"></div>
       <section class="panel ag-trend">
-        <div class="ag-h"><h2>Andamento</h2><select id="ag-period" aria-label="Periodo"></select></div>
+        <div class="ag-h"><h2>Andamento</h2></div>
+        <div class="ag-ctl">
+          <label>Periodo<select id="ag-period"></select></label>
+          <label>Dal<input id="ag-from" type="date"></label>
+          <label>Al<input id="ag-to" type="date"></label>
+          <label>Intervallo<select id="ag-unit"></select></label>
+        </div>
+        <p class="ag-note" id="ag-note" role="status" hidden></p>
         <div id="ag-legend"></div>
         <div class="ag-plot" id="ag-plot"></div>
         <div class="ag-tip" id="ag-tip" hidden></div>
-        <p class="hint">Clienti e profitto: lavori conclusi nel mese. Profitto = quanto paga il cliente meno compensi e ricevute, anche se non ancora pagati. Pagato alla squadra: uscite nel mese, ricevute rimborsate comprese.</p>
+        <p class="hint">Clienti e profitto: lavori conclusi in quell'intervallo. Profitto = quanto paga il cliente meno compensi e ricevute, anche se non ancora pagati. Pagato alla squadra: uscite in quei giorni, ricevute rimborsate comprese.</p>
         <details class="more" id="ag-table"><summary>Vedi i numeri</summary><div id="ag-table-in"></div></details>
       </section>
       <div class="ag-h ag-ch"><h2>Clienti</h2><div class="seg" role="group" aria-label="Mostra" id="ag-seg"><button type="button" data-ag="due" aria-pressed="true">Da incassare</button><button type="button" data-ag="all" aria-pressed="false">Tutti</button></div></div>

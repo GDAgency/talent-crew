@@ -2115,36 +2115,69 @@ ${docCss()}
   }
 
   // ---------- Agency (admins): what clients owe us, what we paid out, profit ----------
-  const agUI = { period: matchMedia("(max-width: 820px)").matches ? "6" : "12", show: "due" };
+  const agUI = { preset: "12m", from: "", to: "", unit: "month", show: "due" };
   const noAmount = (j) => !(Number(j.billing === "hourly" ? j.clientRate : j.fee) > 0);
   const jobDone = (j) => !!j.date && jobEnd(j) <= isoDay();
-  const AG = [["got", "Incassato dai clienti"], ["due", "Ancora da incassare"], ["out", "Pagato alla squadra"], ["profit", "Profitto"]];
-  function agPeriod() {
-    const now = new Date(), key = (y, m) => isoMonth(new Date(y, m, 1));
-    if (agUI.period.length === 4) {
-      const y = Number(agUI.period), last = y === now.getFullYear() ? now.getMonth() : 11;
-      return Array.from({ length: last + 1 }, (_, m) => key(y, m));
-    }
-    const n = Number(agUI.period);
-    return Array.from({ length: n }, (_, i) => key(now.getFullYear(), now.getMonth() - n + 1 + i));
+  // The three lines of the graph (field, name, short name at the end of the line).
+  const AG = [["cli", "Dovuto dai clienti", "Clienti"], ["out", "Pagato alla squadra", "Pagato"], ["profit", "Profitto", "Profitto"]];
+  const AG_COLS = [["cli", "Dovuto dai clienti"], ["got", "di cui incassato"], ["due", "di cui da incassare"], ["out", "Pagato alla squadra"], ["profit", "Profitto"]];
+  const AG_UNITS = [["day", "Giorno"], ["week", "Settimana"], ["month", "Mese"], ["quarter", "Trimestre"], ["year", "Anno"]];
+  // Ready-made ranges: [name, first day, interval that suits it].
+  const AG_PRESETS = {
+    "30d": ["Ultimi 30 giorni", () => addDays(isoDay(), -29), "day"],
+    "3m": ["Ultimi 3 mesi", () => monthsBack(2), "week"],
+    "6m": ["Ultimi 6 mesi", () => monthsBack(5), "month"],
+    "12m": ["Ultimi 12 mesi", () => monthsBack(11), "month"],
+    year: ["Quest'anno", () => isoDay().slice(0, 4) + "-01-01", "month"],
+    all: ["Tutto", () => agFirst(), "month"],
+  };
+  const monthsBack = (n) => { const d = new Date(); return isoDay(new Date(d.getFullYear(), d.getMonth() - n, 1)); };
+  const agFirst = () => [...state.jobs.map(jobEnd), ...["shifts", "payments", "receipts"].flatMap((c) => state[c].map((x) => x.date || ""))].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= isoDay()).sort()[0] || isoDay().slice(0, 4) + "-01-01";
+  const isDay = (d) => /^[12]\d{3}-\d{2}-\d{2}$/.test(d);
+  function agRange() {
+    if (AG_PRESETS[agUI.preset]) { agUI.from = AG_PRESETS[agUI.preset][1](); agUI.to = isoDay(); }
+    return [agUI.from, agUI.to];
   }
-  // One row per month. Jobs count in the month they end (so their costs and the models' fees are in);
-  // hours and receipts on no job are costs in their own month; money out is by the day it left.
-  function agMonths(keys) {
-    const rows = new Map(keys.map((k) => [k, { k, got: 0, due: 0, out: 0, profit: 0 }]));
-    const at = (d) => rows.get((d || "").slice(0, 7));
+  // First day of the interval a date falls in, and of the one after it.
+  function agKey(d, u) {
+    if (u === "day") return d;
+    if (u === "week") return mondayOf(d);
+    if (u === "year") return d.slice(0, 4) + "-01-01";
+    const m = Number(d.slice(5, 7)) - 1;
+    return `${d.slice(0, 4)}-${pad((u === "quarter" ? m - (m % 3) : m) + 1)}-01`;
+  }
+  function agNext(k, u) {
+    if (u === "day" || u === "week") return addDays(k, u === "day" ? 1 : 7);
+    const [y, m] = k.split("-").map(Number);
+    return isoDay(new Date(y, m - 1 + { month: 1, quarter: 3, year: 12 }[u], 1));
+  }
+  const dm = (d, o) => parseDay(d).toLocaleDateString(locale, o);
+  function agName(k, u, long) {
+    if (u === "year") return k.slice(0, 4);
+    if (u === "quarter") return `T${Math.floor((Number(k.slice(5, 7)) - 1) / 3) + 1} ${k.slice(0, 4)}`;
+    if (u === "month") return long ? monthName(k.slice(0, 7)) : dm(k, { month: "short" }) + (agUI.from.slice(0, 4) !== agUI.to.slice(0, 4) ? " " + k.slice(2, 4) : "");
+    if (!long) return dm(k, { day: "numeric", month: "short" });
+    return u === "day" ? fmtDate(k) : `${dm(k, { day: "numeric", month: "short" })} – ${fmtDate(addDays(k, 6))}`;
+  }
+  // One point per interval. Jobs count when they end (so their costs and the models' fees are in);
+  // hours and receipts on no job are costs on their own day; money out is by the day it left.
+  // Only days inside from–to count, so the first and last interval may be partial.
+  function agPoints(from, to, u) {
+    const rows = new Map();
+    for (let k = agKey(from, u); k <= to; k = agNext(k, u)) rows.set(k, { k, cli: 0, got: 0, due: 0, out: 0, profit: 0 });
+    const at = (d) => (d && d >= from && d <= to ? rows.get(agKey(d, u)) : null);
     const known = new Set(state.jobs.map((j) => j.id));
     for (const j of state.jobs) {
       const r = jobDone(j) && at(jobEnd(j)); if (!r) continue;
       const mm = jobMoney(j);
-      r[invOf(j) === "paid" ? "got" : "due"] += mm.billed; r.profit += mm.margin;
+      r.cli += mm.billed; r[invOf(j) === "paid" ? "got" : "due"] += mm.billed; r.profit += mm.margin;
     }
     for (const s of state.shifts) if (counts(s) && !known.has(s.jobId)) { const r = at(s.date); if (r) r.profit -= shiftCost(s); }
     for (const x of state.receipts) if (!known.has(x.jobId)) { const r = at(x.date); if (r) r.profit -= Number(x.amount) || 0; }
     const inPayment = new Set(state.payments.flatMap((p) => p.receiptIds || []));
     for (const p of state.payments) { const r = at(p.date); if (r) r.out += (Number(p.amount) || 0) + (Number(p.receiptsAmount) || 0); }
     for (const x of state.receipts) if (x.status === "reimbursed" && !inPayment.has(x.id)) { const r = at(x.reimbursedAt || x.date); if (r) r.out += Number(x.amount) || 0; }
-    for (const r of rows.values()) for (const [f] of AG) r[f] = round2(r[f]);
+    for (const r of rows.values()) for (const [f] of AG_COLS) r[f] = round2(r[f]);
     return [...rows.values()];
   }
   function renderAgency(bal) {
@@ -2185,70 +2218,93 @@ ${docCss()}
         </div><div class="cjobs">${jobs.map(row).join("")}</div></article>`;
     }).join("")}</div>` : state.jobs.length ? empty("Niente da incassare", "Tutti i lavori conclusi sono stati pagati dai clienti.") : empty("Ancora nessun lavoro", "Aggiungi un lavoro e indica quanto paga il cliente: qui vedrai quanto ti deve.", "job-add", "Nuovo lavoro");
   }
-  let agRows = [];
+  let agRows = [], agHit = null;
   function renderTrend() {
-    const now = new Date().getFullYear(), sel = $("#ag-period");
-    const years = [...new Set([String(now), ...state.jobs.map(jobEnd), ...state.payments.map((p) => p.date || ""), ...state.shifts.map((s) => s.date || ""), ...state.receipts.map((r) => r.date || "")].map((d) => d.slice(0, 4)))].filter((y) => /^\d{4}$/.test(y) && Number(y) <= now).sort().reverse();
-    const opts = `<option value="6">Ultimi 6 mesi</option><option value="12">Ultimi 12 mesi</option>` + years.map((y) => `<option value="${y}">${y}</option>`).join("");
-    if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; }
-    sel.value = agUI.period;
-    const rows = (agRows = agMonths(agPeriod())), tot = (f) => round2(rows.reduce((a, r) => a + r[f], 0));
-    $("#ag-legend").innerHTML = `<ul class="ag-legend">${AG.map(([f, l]) => `<li><i class="k-${f}"></i><span>${l}</span><b>${money(tot(f))}</b></li>`).join("")}</ul>`;
-    $("#ag-table-in").innerHTML = `<div class="tablebox"><table><thead><tr><th>Mese</th>${AG.map(([, l]) => `<th class="n">${l}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr><td>${monthName(r.k)}</td>${AG.map(([f]) => `<td class="n">${money(r[f])}</td>`).join("")}</tr>`).join("")}</tbody><tfoot><tr><td>Totale</td>${AG.map(([f]) => `<td class="n">${money(tot(f))}</td>`).join("")}</tr></tfoot></table></div>`;
-    $("#ag-tip").hidden = true;
+    const [from, to] = agRange(), sel = $("#ag-period"), un = $("#ag-unit");
+    if (!sel.options.length) {
+      sel.innerHTML = Object.entries(AG_PRESETS).map(([k, [l]]) => `<option value="${k}">${l}</option>`).join("") + `<option value="custom">Date a scelta</option>`;
+      un.innerHTML = AG_UNITS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+    }
+    sel.value = agUI.preset; un.value = agUI.unit;
+    for (const [id, v] of [["#ag-from", from], ["#ag-to", to]]) if (document.activeElement !== $(id)) $(id).value = v;
+    agTip(-1);
+    const bad = !isDay(from) || !isDay(to) ? "Scegli entrambe le date." : from > to ? "La data di inizio viene dopo quella di fine." : "";
+    // Too many points to read: take the next longer interval and say so.
+    let u = agUI.unit;
+    if (!bad) { const days = (parseDay(to) - parseDay(from)) / 864e5, len = { day: 1, week: 7, month: 30, quarter: 91, year: 365 }; while (u !== "year" && days / len[u] > 400) u = AG_UNITS[AG_UNITS.findIndex(([k]) => k === u) + 1][0]; }
+    const note = $("#ag-note"); note.hidden = !bad && u === agUI.unit;
+    note.textContent = bad || `Periodo troppo lungo per questo intervallo: mostrato per ${AG_UNITS.find(([k]) => k === u)[1].toLowerCase()}.`;
+    agRows = bad ? [] : agPoints(from, to, u);
+    agRows.unit = u;
+    const tot = (f) => round2(agRows.reduce((a, r) => a + r[f], 0));
+    $("#ag-legend").innerHTML = `<ul class="ag-legend">${AG.map(([f, l]) => `<li><i class="k-${f}"></i><span>${l}</span><b>${money(tot(f))}</b>${f === "cli" ? `<small>di cui da incassare ${money(tot("due"))}</small>` : ""}</li>`).join("")}</ul>`;
+    $("#ag-table-in").innerHTML = `<div class="tablebox"><table><thead><tr><th>Periodo</th>${AG_COLS.map(([, l]) => `<th class="n">${l}</th>`).join("")}</tr></thead><tbody>${agRows.map((r) => `<tr><td>${agName(r.k, u, true)}</td>${AG_COLS.map(([f]) => `<td class="n">${money(r[f])}</td>`).join("")}</tr>`).join("")}</tbody><tfoot><tr><td>Totale</td>${AG_COLS.map(([f]) => `<td class="n">${money(tot(f))}</td>`).join("")}</tr></tfoot></table></div>`;
     drawTrend();
   }
-  // Grouped bars per month on one scale: clients (collected, then still due on top), paid out, profit.
+  // Line graph: time along the bottom, money up the side, one scale for all three lines.
   function drawTrend() {
-    const el = $("#ag-plot"), rows = agRows, W = el.clientWidth;
-    if (!W || !rows.length) return;
-    if (!rows.some((r) => AG.some(([f]) => Math.abs(r[f]) > 0.004))) { el.innerHTML = `<p class="muted ag-none">Ancora nessun importo in questo periodo. Il grafico si riempie con i lavori conclusi e i pagamenti.</p>`; return; }
-    const H = 250, L = 54, R = 6, T = 10, B = 26;
-    const max = Math.max(0, ...rows.flatMap((r) => [r.got + r.due, r.out, r.profit])), min = Math.min(0, ...rows.map((r) => r.profit));
+    const el = $("#ag-plot"), rows = agRows, u = rows.unit, W = el.clientWidth;
+    agHit = null;
+    if (!W) return;
+    if (!rows.some((r) => AG.some(([f]) => Math.abs(r[f]) > 0.004))) { el.innerHTML = `<p class="muted ag-none">Nessun importo in questo periodo. Il grafico si riempie con i lavori conclusi e i pagamenti.</p>`; return; }
+    const wide = W > 560, H = wide ? 300 : 250, L = 54, R = wide ? 66 : 14, T = 12, B = 28;
+    const vals = rows.flatMap((r) => AG.map(([f]) => r[f])), max = Math.max(0, ...vals), min = Math.min(0, ...vals);
     const raw = (max - min) / 4, p10 = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map((x) => x * p10).find((x) => x >= raw);
-    const hi = Math.ceil(max / step) * step, lo = Math.floor(min / step) * step;
-    const y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B), band = (W - L - R) / rows.length;
-    const bw = Math.max(3, Math.min(18, (band * 0.76 - 4) / 3)), gw = bw * 3 + 4;
+    const hi = Math.ceil(max / step - 1e-9) * step, lo = Math.floor(min / step + 1e-9) * step, n = rows.length;
+    const y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B), x = (i) => (n === 1 ? (L + W - R) / 2 : L + 8 + (i * (W - L - R - 16)) / (n - 1));
     const short = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 });
-    // A bar from v0 to v1, rounded at its far end only.
-    const bar = (x, v0, v1, cls, round = true) => {
-      const a = y(v0), b = y(v1), h = Math.abs(a - b); if (h < 0.5) return "";
-      const r = round ? Math.min(4, bw / 2, h) : 0, d = b < a ? 1 : -1;
-      return `<path class="${cls}" d="M${x} ${a}V${b + d * r}Q${x} ${b} ${x + r} ${b}H${x + bw - r}Q${x + bw} ${b} ${x + bw} ${b + d * r}V${a}Z"/>`;
-    };
     const ticks = []; for (let i = 0; lo + i * step <= hi + step / 1e6; i++) ticks.push(lo + i * step);
-    const every = Math.ceil(34 / band);
-    el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="group" aria-label="Per mese: incassato e da incassare dai clienti, pagato alla squadra, profitto">
+    const every = Math.max(1, Math.ceil(((u === "day" || u === "week" ? 52 : 46) * n) / (W - L - R)));
+    // Names at the line ends, pushed apart when they would overlap.
+    const ends = AG.map(([f, , l]) => ({ l, y: y(rows[n - 1][f]) })).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 14);
+    const over = ends[ends.length - 1].y - (H - B); if (over > 0) for (const e of ends) e.y -= over;
+    el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" tabindex="0" role="img" aria-label="Grafico a linee, ${agName(rows[0].k, u, true)} – ${agName(rows[n - 1].k, u, true)}. Usa le frecce per leggere i valori.">
       ${ticks.map((v) => `<line class="${Math.abs(v) < step / 1e6 ? "ax" : "gr"}" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${short.format(v)}</text>`).join("")}
-      ${rows.map((r, i) => {
-        const x0 = L + band * i, x = x0 + (band - gw) / 2, gap = r.got > 0.004 && r.due > 0.004 ? Math.min(2, y(r.got) - y(r.got + r.due)) : 0;
-        const lift = gap / (H - T - B) * (hi - lo);
-        return `<g class="ag-m" data-i="${i}" tabindex="0" role="img" aria-label="${monthName(r.k)}: ${AG.map(([f, l]) => `${l} ${money(r[f])}`).join(", ")}">
-          <rect class="hit" x="${x0}" y="${T}" width="${band}" height="${H - T}"/>
-          ${bar(x, 0, r.got, "k-got", r.due < 0.005)}${bar(x, r.got + lift, r.got + r.due, "k-due")}${bar(x + bw + 2, 0, r.out, "k-out")}${bar(x + 2 * bw + 4, 0, r.profit, "k-profit")}
-          ${(rows.length - 1 - i) % every ? "" : `<text x="${x0 + band / 2}" y="${H - 7}" text-anchor="middle">${new Date(r.k + "-01T12:00").toLocaleDateString(locale, { month: "short" })}</text>`}
-        </g>`;
-      }).join("")}</svg>`;
+      ${rows.map((r, i) => ((n - 1 - i) % every ? "" : `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${agName(r.k, u)}</text>`)).join("")}
+      <line class="cross" id="ag-cross" y1="${T}" y2="${H - B}" hidden/>
+      ${AG.map(([f]) => `<polyline class="ln k-${f}" points="${rows.map((r, i) => `${x(i).toFixed(1)},${y(r[f]).toFixed(1)}`).join(" ")}"/>${n <= 31 ? rows.map((r, i) => `<circle class="pt k-${f}" cx="${x(i).toFixed(1)}" cy="${y(r[f]).toFixed(1)}" r="4"/>`).join("") : ""}`).join("")}
+      ${wide ? ends.map((e) => `<text x="${W - R + 2}" y="${e.y + 4}">${e.l}</text>`).join("") : ""}
+      <g id="ag-dots"></g></svg>`;
+    agHit = { x, y, n, cur: -1 };
   }
-  function agTip(g) {
-    const tip = $("#ag-tip"), r = g && agRows[Number(g.dataset.i)];
-    if (!r) { tip.hidden = true; return; }
-    tip.innerHTML = `<b>${monthName(r.k)}</b>${AG.map(([f, l]) => `<div><i class="k-${f}"></i><strong>${money(r[f])}</strong><span>${l}</span></div>`).join("")}`;
+  function agTip(i) {
+    const tip = $("#ag-tip"), r = agHit && agRows[i], cross = $("#ag-cross"), dots = $("#ag-dots");
+    if (agHit) agHit.cur = r ? i : -1;
+    if (!r || !cross) { tip.hidden = true; if (cross) { cross.setAttribute("hidden", ""); dots.innerHTML = ""; } return; }
+    const px = agHit.x(i);
+    cross.removeAttribute("hidden"); cross.setAttribute("x1", px); cross.setAttribute("x2", px);
+    dots.innerHTML = AG.map(([f]) => `<circle class="pt k-${f}" cx="${px}" cy="${agHit.y(r[f])}" r="5"/>`).join("");
+    tip.innerHTML = `<b>${agName(r.k, agRows.unit, true)}</b>${AG.map(([f, l]) => `<div><i class="k-${f}"></i><strong>${money(r[f])}</strong><span>${l}</span></div>${f === "cli" && r.due > 0.004 ? `<div class="in"><strong>${money(r.due)}</strong><span>da incassare</span></div>` : ""}`).join("")}`;
     tip.hidden = false;
-    const box = tip.parentElement.getBoundingClientRect(), m = g.getBoundingClientRect(), w = tip.offsetWidth;
-    let x = m.right - box.left + 4; if (x + w > box.width - 8) x = m.left - box.left - w - 4;
-    tip.style.left = `${Math.max(8, Math.min(x, box.width - w - 8))}px`; tip.style.top = `${m.top - box.top + 8}px`;
+    const box = tip.parentElement.getBoundingClientRect(), m = $("#ag-plot").getBoundingClientRect(), w = tip.offsetWidth, cx = m.left - box.left + px;
+    const left = cx + w + 20 > box.width ? cx - w - 12 : cx + 12;
+    tip.style.left = `${Math.max(8, Math.min(left, box.width - w - 8))}px`; tip.style.top = `${m.top - box.top + 8}px`;
   }
-  for (const ev of ["pointerover", "focusin", "click"]) $("#ag-plot").addEventListener(ev, (e) => agTip(e.target.closest(".ag-m")));
-  for (const ev of ["pointerleave", "focusout"]) $("#ag-plot").addEventListener(ev, () => agTip(null));
+  const agNear = (e) => {
+    if (!agHit) return -1;
+    const px = e.clientX - $("#ag-plot").getBoundingClientRect().left, span = agHit.x(agHit.n - 1) - agHit.x(0);
+    return agHit.n === 1 ? 0 : Math.max(0, Math.min(agHit.n - 1, Math.round(((px - agHit.x(0)) / span) * (agHit.n - 1))));
+  };
+  for (const ev of ["pointermove", "pointerdown"]) $("#ag-plot").addEventListener(ev, (e) => agTip(agNear(e)));
+  $("#ag-plot").addEventListener("pointerleave", () => agTip(-1));
+  $("#ag-plot").addEventListener("focusin", (e) => { if (agHit && agHit.cur < 0 && e.target.matches(":focus-visible")) agTip(agHit.n - 1); });
+  $("#ag-plot").addEventListener("focusout", () => agTip(-1));
   $("#ag-plot").addEventListener("keydown", (e) => {
-    if (e.key === "Escape") return agTip(null);
-    const g = e.target.closest(".ag-m"), d = e.key === "ArrowRight" ? "nextElementSibling" : e.key === "ArrowLeft" ? "previousElementSibling" : "";
-    if (g && d && g[d]?.classList.contains("ag-m")) { e.preventDefault(); g[d].focus(); }
+    if (!agHit) return;
+    if (e.key === "Escape") return agTip(-1);
+    const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (d) { e.preventDefault(); agTip(agHit.cur < 0 ? agHit.n - 1 : Math.max(0, Math.min(agHit.n - 1, agHit.cur + d))); }
   });
-  $("#ag-period").addEventListener("change", (e) => { agUI.period = e.target.value; renderTrend(); });
+  $("#ag-period").addEventListener("change", (e) => {
+    agUI.preset = e.target.value;
+    if (AG_PRESETS[agUI.preset]) agUI.unit = AG_PRESETS[agUI.preset][2]; else $("#ag-from").focus();
+    renderTrend();
+  });
+  $("#ag-unit").addEventListener("change", (e) => { agUI.unit = e.target.value; renderTrend(); });
+  for (const [id, k] of [["#ag-from", "from"], ["#ag-to", "to"]]) $(id).addEventListener("change", (e) => { agUI.preset = "custom"; agUI[k] = e.target.value; renderTrend(); });
   $("#ag-seg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { agUI.show = b.dataset.ag; render(); } });
-  window.addEventListener("resize", () => { if (me && ui.tab === "agency" && isAdmin()) { agTip(null); drawTrend(); } });
+  window.addEventListener("resize", () => { if (me && ui.tab === "agency" && isAdmin()) { agTip(-1); drawTrend(); } });
 
   // Job sheet
   function renderJob(id) {
@@ -3146,7 +3202,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=7"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=8"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

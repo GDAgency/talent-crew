@@ -2228,7 +2228,8 @@ ${docCss()}
   const pickedModels = () => { const sel = pickedPeople(); return state.people.filter((p) => sel.has(p.id) && isModel(p)).sort(byName); };
   function paintModelPay() {
     const list = pickedModels();
-    $("#jf-pay-wrap").hidden = !list.length;
+    $("#jf-pay-hint").textContent = list.length ? "Totale per tutto il lavoro, qualunque siano le ore. Vuoto: da decidere."
+      : "Seleziona un modello tra i prenotati qui sopra per indicare quanto viene pagato per questo lavoro.";
     $("#jf-pay").innerHTML = list.map((p) => `<div class="payrow"><label for="jf-pay-${esc(p.id)}">${esc(p.name)}</label><input id="jf-pay-${esc(p.id)}" data-pay="${esc(p.id)}" class="money-in" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Importo" value="${esc(jfPay.get(p.id) ?? "")}"></div>`).join("");
   }
   $("#jf-people").addEventListener("change", paintModelPay);
@@ -2921,7 +2922,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=4"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=5"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

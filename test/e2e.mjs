@@ -128,7 +128,7 @@ await step("office approvals and pay", async () => {
     await a.fill("#jf-client", "Atelier QA"); await a.fill("#jf-name", name);
     await a.fill("#jf-date", await a.evaluate((o) => { const d = new Date(); d.setDate(d.getDate() + o); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }, off));
     await a.check(`#jf-people input[value="${ids["Luca Bianchi"]}"]`);
-    ok("technicians get no fee box on the job", await a.isHidden("#jf-pay-wrap"));
+    ok("technicians get no fee box on the job", await a.isVisible("#jf-pay-wrap") && (await a.locator("#jf-pay input").count()) === 0 && (await a.textContent("#jf-pay-hint")).includes("Seleziona un modello"));
     await a.uncheck(`#jf-people input[value="${ids["Luca Bianchi"]}"]`); await a.check(`#jf-people input[value="${ids["Martina Rossi"]}"]`);
     await a.fill("#jf-pay input", fee); await a.locator("#jf-pay").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/05b-job-fee.png" });
     await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden);

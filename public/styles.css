@@ -638,6 +638,7 @@ dialog::backdrop { background: var(--scrim); }
 .pickp:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .payrows { display: grid; gap: 8px; }
+.payrows:empty { display: none; }
 .payrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 150px); gap: 12px; align-items: center; }
 .payrow label { font-weight: 600; overflow-wrap: anywhere; }
 .payrow input {

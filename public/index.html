@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Lumia">
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=4">
-<script src="app.js?v=4" defer></script>
+<link rel="stylesheet" href="styles.css?v=5">
+<script src="app.js?v=5" defer></script>
 </head>
 <body>
 
@@ -477,7 +477,7 @@
       </div>
       <div class="field"><label for="jf-loc">Posizione</label><input id="jf-loc" placeholder="Piazza Duomo 20, Milano" autocomplete="off"></div>
       <div class="field"><span class="lbl">Prenotati</span><div class="pick" id="jf-people"></div></div>
-      <fieldset class="terms" id="jf-pay-wrap" hidden><legend>Compenso dei modelli per questo lavoro</legend><div class="payrows" id="jf-pay"></div><p class="hint">Totale per tutto il lavoro, qualunque siano le ore. Vuoto: da decidere.</p></fieldset>
+      <fieldset class="terms" id="jf-pay-wrap"><legend>Compenso dei modelli per questo lavoro</legend><div class="payrows" id="jf-pay"></div><p class="hint" id="jf-pay-hint"></p></fieldset>
       <details class="more admin-money" id="jf-more"><summary>Fatturazione al cliente</summary>
       <div class="grid2">
         <div class="field"><label for="jf-billing">Il cliente paga</label><select id="jf-billing"><option value="flat">Un compenso fisso</option><option value="hourly">Per ora lavorata</option></select></div>

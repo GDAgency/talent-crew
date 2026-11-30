@@ -200,6 +200,55 @@ await step("agency", async () => {
   ok("staff get no client amounts", await s.evaluate(async () => !JSON.stringify((await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records.filter((r) => r.c === "jobs")).match(/"fee"|clientRate|invoiceStatus/)));
 });
 
+// ---------- Lavori: rows with status, quick fee edit, several unpaid jobs for one customer ----------
+await step("lavori", async () => {
+  const num = (t) => t.replace(/[^0-9,-]/g, "");
+  const row = (n) => `#lv tr:has-text("${n}")`, pill = async (n) => (await a.textContent(`${row(n)} .lv-st .pill`)).trim();
+  const go = async (tab) => { await a.goto(ADMIN + "/#" + tab); await a.waitForSelector(`[data-view="${tab}"]:not([hidden])`); await a.waitForTimeout(400); };
+  const make = async (client, name, amount, off) => {
+    await go("jobs"); await a.click('[data-view="jobs"] [data-act="job-add"]'); await a.waitForSelector("#d-jobform[open]");
+    await a.fill("#jf-client", client); await a.fill("#jf-name", name); await a.fill("#jf-amount", amount);
+    await a.fill("#jf-date", await a.evaluate((o) => { const d = new Date(); d.setDate(d.getDate() + o); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }, off));
+    await a.check(`#jf-people input[value="${ids["Martina Rossi"]}"]`);
+    await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden); await a.waitForTimeout(300);
+  };
+  await make("Banca QA", "Primo QA", "1000", -20); await make("banca  qa ", "Secondo QA", "600", -15);
+  ok("row shows job, customer and people", (await a.textContent(row("Primo QA"))).includes("Banca QA") && (await a.textContent(row("Primo QA"))).includes("Martina Rossi"));
+  ok("status 1: waiting for the customer", (await pill("Primo QA")) === "In attesa del cliente", await pill("Primo QA"));
+  await go("agency");
+  const card = '.client:has-text("Primo QA")', cards = await a.locator(card).count(), txt = await a.textContent(card);
+  ok("one customer, two outstanding payments, added up", cards === 1 && txt.includes("2 pagamenti in sospeso") && txt.includes("Secondo QA") && num(await a.textContent(`${card} .figs .v`)) === "1600,00", txt);
+  await go("jobs"); await a.click(`${row("Primo QA")} [data-act="job-inv"]`); await a.waitForTimeout(400);
+  ok("status 2: received from the customer, pay still to enter", (await pill("Primo QA")) === "Ricevuto dal cliente" && (await a.textContent(row("Primo QA"))).includes("1 compenso da inserire"));
+  ok("the customer's other payment is still outstanding", (await pill("Secondo QA")) === "In attesa del cliente");
+  await go("agency"); const t2 = await a.textContent('.client:has-text("Secondo QA")');
+  ok("…and the total drops to the one left", t2.includes("1 pagamento in sospeso") && num(await a.textContent('.client:has-text("Secondo QA") .figs .v')) === "600,00", t2);
+  await go("jobs");
+  const setFee = async (v) => { await a.click(`${row("Primo QA")} [data-act="job-fees"]`); await a.waitForSelector("#d-fees[open]"); await a.fill("#fe-rows input", v); await a.click('#d-fees [type="submit"]'); await a.waitForTimeout(400); };
+  await setFee("-5"); ok("a negative amount is refused", await a.isVisible("#fe-err")); await a.keyboard.press("Escape"); await a.waitForSelector("#d-fees", hidden);
+  await setFee("300"); ok("status 3: to pay the models", (await pill("Primo QA")) === "Da pagare ai modelli" && (await a.textContent(row("Primo QA"))).includes("300,00"));
+  await setFee("350.50"); ok("amount owed changes in two taps", (await a.textContent(row("Primo QA"))).includes("350,50"));
+  await go("team"); ok("what we owe her follows", num(await a.textContent('.comp:has-text("Martina") .figs .v.owed')) === "350,50", await a.textContent('.comp:has-text("Martina") .figs'));
+  await go("jobs"); await a.screenshot({ path: OUT + "/06d-lavori.png", fullPage: true });
+  await a.click(`${row("Primo QA")} [data-act="job-pay"]`); await a.waitForSelector("#d-pay[open]"); ok("pay form has the new amount", (await a.inputValue("#yf-amount")) === "350.50");
+  await a.click('#d-pay [type="submit"]'); await a.waitForSelector("#d-pay", hidden); await a.waitForTimeout(400);
+  ok("status 4: models paid", (await pill("Primo QA")) === "Modelli pagati", await pill("Primo QA"));
+  ok("a job already covered by a general payment is flagged", (await a.textContent(row("Editoriale QA"))).includes("risulta già pagato"));
+  await a.click(`${row("Editoriale QA")} [data-act="job-pay"]`); await a.waitForSelector("#d-pay[open]"); ok("…and the pay form doesn't suggest paying it again", (await a.inputValue("#yf-amount")) === "0.00", await a.inputValue("#yf-amount")); await a.keyboard.press("Escape"); await a.waitForSelector("#d-pay", hidden);
+  await setFee("400"); ok("raising a paid amount reopens the difference", (await pill("Primo QA")) === "Da pagare ai modelli");
+  await setFee("350.50"); ok("…and putting it back closes it", (await pill("Primo QA")) === "Modelli pagati");
+  await a.selectOption("#lv-status", "paid"); ok("status filter", (await a.locator(row("Primo QA")).count()) === 1 && (await a.locator(row("Secondo QA")).count()) === 0); await a.selectOption("#lv-status", "");
+  await a.setViewportSize({ width: 390, height: 844 }); await a.waitForTimeout(400);
+  ok("lavori on a phone: no sideways scroll", (await a.evaluate(() => document.documentElement.scrollWidth)) <= 390);
+  ok("lavori on a phone: every value is on screen", await a.$$eval("#lv td, #lv td button, #lv td .pill", (e) => e.every((x) => x.getBoundingClientRect().right <= 390)));
+  ok("all menu labels fit on a phone", await a.$$eval(".nav a > span", (e) => e.filter((x) => x.offsetParent).every((x) => x.scrollWidth <= x.clientWidth + 1)));
+  await a.screenshot({ path: OUT + "/06e-lavori-phone.png" }); await a.setViewportSize({ width: 1360, height: 860 }); await synced(a);
+  const log = await a.evaluate(async () => JSON.stringify(await (await fetch("api/audit", { headers: { "x-tc": "1" } })).json()));
+  ok("pay changes are in the activity log", log.includes("job.fee") && log.includes("350.5"), log.slice(0, 120));
+  await s.goto(TEAM + "/#jobs"); await s.reload(); await s.waitForSelector("#app:not([hidden])"); await s.waitForTimeout(600);
+  ok("staff can't open Lavori", await s.isHidden('[data-view="jobs"]') && await s.isHidden('.nav a[data-tab="jobs"]'));
+});
+
 // ---------- Staff see only their own money ----------
 await step("privacy", async () => {
   const sync0 = (pg) => pg.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);

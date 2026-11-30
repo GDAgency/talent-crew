@@ -465,6 +465,11 @@ function auditChange(user, c, id, prev, data) {
     // Only the settling of a job is history: client paid, a person ticked as paid, archived.
     if (add || del) return;
     info = { title: str([cur.title, cur.client].filter(Boolean).join(" · "), 120) };
+    // What a model is paid for the job: one line per person whose amount changed.
+    const was = prev.modelPay || {}, now = data.modelPay || {};
+    for (const pid of new Set([...Object.keys(was), ...Object.keys(now)])) {
+      if (was[pid] !== now[pid]) writeAudit(user, "job.fee", { c, id, personId: pid, info: { ...info, amount: now[pid] == null ? null : num(now[pid]) } });
+    }
     const paidNow = Object.keys(data.crewPaid || {}).find((k) => !(prev.crewPaid || {})[k]);
     let fatNow;
     if (!!prev.archived !== !!data.archived) verb = data.archived ? "job.archive" : "job.unarchive";

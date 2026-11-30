@@ -414,6 +414,7 @@
     if (ui.tab === "hours") { renderQueue(); renderHours(); }
     if (ui.tab === "receipts") renderReceipts();
     if (ui.tab === "payments") renderPayments();
+    if (ui.tab === "jobs") renderLavori();
     if (ui.tab === "agency") renderAgency(bal);
     if (ui.tab === "settings") renderSettings();
     renderJobsHook(); // jobs view + open job sheet
@@ -617,7 +618,7 @@
     const sum = (xs) => money(round2(xs.reduce((t, x) => t + x.c.due, 0)));
     const row = (x) => `<li><span class="sp-who"><b>${esc(personName(x.c.pid))}</b><span>${fmtShort(x.j.date)} · ${esc(jobLabel(x.j))}</span></span>${fatBtn(x.j, x.c)}
       <span class="sp-state"><span class="pill ${x.clientPaid && x.c.fattura ? "owed" : "wait"}">${money(x.c.due)}</span></span>
-      <span class="sp-acts"><button class="btn sm ${x.clientPaid && x.c.fattura ? "primary" : ""}" type="button" data-act="job-pay" data-id="${x.j.id}" data-person="${x.c.pid}">${ICON.card}Paga</button></span></li>`;
+      <span class="sp-acts">${feeBtn(x.j, x.c.pid)}<button class="btn sm ${x.clientPaid && x.c.fattura ? "primary" : ""}" type="button" data-act="job-pay" data-id="${x.j.id}" data-person="${x.c.pid}">${ICON.card}Paga</button></span></li>`;
     const group = (xs, title, sub, open = true) => !xs.length ? "" : `<details class="topay-g" ${open ? "open" : ""}><summary><b>${title}</b><span>${xs.length} · ${sum(xs)}</span><em>${sub}</em></summary><ul class="settle-people">${xs.map(row).join("")}</ul></details>`;
     const ready = all.filter((x) => x.clientPaid && x.c.fattura), noFat = all.filter((x) => x.clientPaid && !x.c.fattura), waiting = all.filter((x) => !x.clientPaid);
     return `<section class="topay">
@@ -810,7 +811,7 @@
       </div>
       ${fees.length ? `<h4 class="eyebrow">Compensi per lavoro</h4>
       <div class="tablebox"><table><thead><tr><th>Data</th><th>Lavoro</th><th class="n">Compenso</th></tr></thead><tbody>
-        ${fees.map((f) => `<tr><td>${jobRange(f.j)}</td><td><button class="btn quiet sm" type="button" data-act="job-open" data-id="${f.j.id}">${esc(jobLabel(f.j))}</button>${jobEnd(f.j) > isoDay() ? `<span class="sub">dovuto a fine lavoro</span>` : ""}</td><td class="n">${money(f.amount)}</td></tr>`).join("")}
+        ${fees.map((f) => `<tr><td>${jobRange(f.j)}</td><td><button class="btn quiet sm" type="button" data-act="job-open" data-id="${f.j.id}">${esc(jobLabel(f.j))}</button>${jobEnd(f.j) > isoDay() ? `<span class="sub">dovuto a fine lavoro</span>` : ""}</td><td class="n">${money(f.amount)}${feeBtn(f.j, id, "Modifica")}</td></tr>`).join("")}
       </tbody></table></div>` : ""}
       <h4 class="eyebrow">Ore · ${hrs(b.hAll)} in totale${b.hPend ? ` · + ${hrs(b.hPend)} in attesa di approvazione` : ""}</h4>
       ${shifts.length ? `<div class="tablebox"><table><thead><tr><th>Data</th><th>Lavoro · posizione</th><th class="n">Ore</th><th class="n">Guadagnato</th></tr></thead><tbody>
@@ -1218,7 +1219,9 @@
     const j = state.jobs.find((x) => x.id === $("#yf-job").value), pid = $("#yf-person").value;
     if (!j) return payInfo();
     const c = crewPay(j).find((x) => x.pid === pid);
-    $("#yf-amount").value = (c ? c.due : 0).toFixed(2);
+    // Never suggest more than the person is still owed overall: a payment not tied to a job may have covered it.
+    const left = Math.max(0, balances().get(pid)?.wageDue || 0);
+    $("#yf-amount").value = (!c ? 0 : c.later ? c.due : Math.min(c.due, left)).toFixed(2);
     if (!$("#yf-note").value.trim() || $("#yf-note").dataset.auto === "1") { $("#yf-note").value = jobLabel(j); $("#yf-note").dataset.auto = "1"; }
   }
   $("#yf-job").addEventListener("change", () => { payJob = $("#yf-job").value; if (!payJob && $("#yf-note").dataset.auto === "1") $("#yf-note").value = ""; payForJob(); });
@@ -1822,6 +1825,7 @@ ${docCss()}
       "settings.edit": `ha impostato la valuta su ${esc(i.currency || "")}`,
       "job.clientpaid": `ha segnato che il cliente ha pagato ${esc(i.title || "un lavoro")}`,
       "job.crewpaid": `ha segnato ${P} come pagato/a per ${esc(i.title || "un lavoro")}`,
+      "job.fee": `ha impostato il compenso di ${P} per ${esc(i.title || "un lavoro")}${i.amount == null ? " come da decidere" : ` a <span class="mono">${money(i.amount)}</span>`}`,
       "job.fattura": `ha ricevuto la fattura di ${P} per ${esc(i.title || "un lavoro")}`,
       "job.archive": `ha archiviato ${esc(i.title || "un lavoro")}: cliente e squadra pagati`,
       "job.unarchive": `ha ripristinato ${esc(i.title || "un lavoro")} dall'archivio`,
@@ -2148,11 +2152,11 @@ ${docCss()}
     let due = 0, toInv = 0, nToInv = 0, ahead = 0, nAhead = 0, noAmt = 0, crew = 0, nCrew = 0;
     const by = new Map();
     for (const j of state.jobs) {
-      const name = (j.client || "").trim() || "Nessun cliente", k = name.toLowerCase(), mm = jobMoney(j), paid = invOf(j) === "paid", done = jobDone(j);
-      if (!by.has(k)) by.set(k, { name, jobs: [], due: 0, got: 0, ahead: 0, crew: 0, miss: 0 });
+      const name = (j.client || "").trim() || "Nessun cliente", k = name.toLowerCase().replace(/\s+/g, " "), mm = jobMoney(j), paid = invOf(j) === "paid", done = jobDone(j);
+      if (!by.has(k)) by.set(k, { name, jobs: [], due: 0, got: 0, ahead: 0, crew: 0, miss: 0, open: 0 });
       const c = by.get(k);
       c.jobs.push({ j, mm, paid, done });
-      if (paid) c.got += mm.billed; else if (done) { c.due += mm.billed; due += mm.billed; } else { c.ahead += mm.billed; ahead += mm.billed; nAhead++; }
+      if (paid) c.got += mm.billed; else if (done) { if (mm.billed > 0.004) c.open++; c.due += mm.billed; due += mm.billed; } else { c.ahead += mm.billed; ahead += mm.billed; nAhead++; }
       if (!paid && done && mm.billed > 0.004 && invOf(j) === "not invoiced") { toInv += mm.billed; nToInv++; }
       if (!paid && noAmount(j)) { c.miss++; noAmt++; }
       c.crew += crewPay(j).reduce((t, x) => t + (x.idle ? 0 : x.due), 0);
@@ -2173,7 +2177,7 @@ ${docCss()}
       ${paid || j.archived ? "" : `<span class="ag-acts">${noAmount(j) ? `<button class="btn sm" type="button" data-act="job-edit" data-id="${j.id}">Inserisci importo</button>` : `${invOf(j) === "not invoiced" ? `<button class="btn quiet sm" type="button" data-act="job-inv" data-v="invoiced" data-id="${j.id}">Fatturato</button>` : ""}<button class="btn sm" type="button" data-act="job-inv" data-v="paid" data-id="${j.id}">Ha pagato</button>`}</span>`}</div>`;
     $("#ag-clients").innerHTML = list.length ? `<div class="clients">${list.map((c) => {
       const jobs = c.jobs.filter((x) => agUI.show === "all" || (!x.paid && (x.done || noAmount(x.j)))).sort((a, b) => byStart(b.j, a.j));
-      return `<article class="client"><div class="client-head"><h3>${esc(c.name)}</h3><span>${c.ahead > 0.004 ? `+ ${money(c.ahead)} in arrivo` : ""}</span></div>
+      return `<article class="client"><div class="client-head"><h3>${esc(c.name)}</h3><span>${[c.open ? `${c.open} ${c.open === 1 ? "pagamento in sospeso" : "pagamenti in sospeso"}` : "", c.ahead > 0.004 ? `+ ${money(c.ahead)} in arrivo` : ""].filter(Boolean).join(" · ")}</span></div>
         <div class="figs">
           <div><span class="k">Ci deve</span><span class="v ${c.due > 0.004 ? "owed" : "zero"}">${money(c.due)}</span></div>
           <div><span class="k">Ci ha pagato</span><span class="v">${money(c.got)}</span></div>
@@ -2288,6 +2292,7 @@ ${docCss()}
 
   // Has the client paid us, have we paid the people: the two sides of a job, and its archive.
   // Has this person sent us their fattura for the job? A toggle for the office.
+  const feeBtn = (j, pid, label = "Modifica compenso") => (!isAdmin() || j.archived || !feePeople(j).includes(pid) ? "" : `<button class="btn quiet sm" type="button" data-act="job-fees" data-id="${j.id}" data-person="${pid}">${label}</button>`);
   const fatBtn = (j, c) => `<button class="fat" type="button" data-act="job-fattura" data-id="${j.id}" data-person="${c.pid}" aria-pressed="${!!c.fattura}" ${j.archived || !isAdmin() ? "disabled" : ""}
     title="${c.fattura ? "Tocca per togliere il segno" : "Segna che la fattura è arrivata"}"><svg viewBox="0 0 24 24">${c.fattura ? '<path d="M5 12.5l4.5 4.5L19 7.5"/>' : '<rect x="5" y="5" width="14" height="14" rx="3"/>'}</svg>${c.fattura ? `Fattura ricevuta · ${fmtShort(c.fattura)}` : "Fattura non ricevuta"}</button>`;
   function settleBox(j) {
@@ -2298,7 +2303,7 @@ ${docCss()}
         : `<span class="pill owed">Da pagare ${money(c.due)}</span>${!st.clientPaid ? `<span class="sp-note">il cliente non ha ancora pagato</span>` : !c.fattura ? `<span class="sp-note">manca la fattura</span>` : `<span class="sp-note ok">pronto da pagare</span>`}`;
       const acts = j.archived ? "" : c.manual ? `<button class="btn quiet sm" type="button" data-act="job-unmark" data-id="${j.id}" data-person="${c.pid}">Annulla</button>`
         : c.done || c.idle ? "" : `<button class="btn sm primary" type="button" data-act="job-pay" data-id="${j.id}" data-person="${c.pid}">${ICON.card}Paga</button><button class="btn quiet sm" type="button" data-act="job-mark" data-id="${j.id}" data-person="${c.pid}" title="Già pagato in altro modo">Già pagato</button>`;
-      return `<li><span class="sp-who"><b>${esc(personName(c.pid))}</b><span class="mono">${money(c.earned)}${c.paid && !c.done ? ` · pagati ${money(c.paid)}` : ""}</span></span>${c.idle && !c.fattura ? "" : fatBtn(j, c)}<span class="sp-state">${state_}</span><span class="sp-acts">${acts}</span></li>`;
+      return `<li><span class="sp-who"><b>${esc(personName(c.pid))}</b><span class="mono">${money(c.earned)}${c.paid && !c.done ? ` · pagati ${money(c.paid)}` : ""}</span></span>${c.idle && !c.fattura ? "" : fatBtn(j, c)}<span class="sp-state">${state_}</span><span class="sp-acts">${feeBtn(j, c.pid, c.noFee ? "Inserisci compenso" : undefined)}${acts}</span></li>`;
     }).join("");
     const foot = j.archived
       ? `<div class="settle-foot done"><span><b>Archiviato${j.archivedAt ? ` il ${fmtDate(j.archivedAt)}` : ""}.</b> Cliente e squadra pagati.</span><button class="btn sm" type="button" data-act="job-unarchive" data-id="${j.id}">Ripristina</button></div>`
@@ -2425,6 +2430,88 @@ ${docCss()}
     });
   });
 
+  // Quick edit of what the models are paid for a job, from wherever the amount is shown.
+  let feesJob = null;
+  const feePeople = (j) => crewOf(j).filter((pid) => isModel(state.people.find((p) => p.id === pid)) || jobFee(j, pid) !== null);
+  function openFees(id, pid) {
+    const j = state.jobs.find((x) => x.id === id);
+    if (!j || !isAdmin() || j.archived) return;
+    feesJob = id;
+    const pay = crewPay(j);
+    $("#fe-job").textContent = `${jobLabel(j)} · ${jobRange(j)}`;
+    $("#fe-rows").innerHTML = feePeople(j).map((p) => {
+      const c = pay.find((x) => x.pid === p), fee = jobFee(j, p);
+      const note = c.manual ? `segnato come già pagato il ${fmtShort(c.manual)}` : c.paid ? `già pagati ${money(c.paid)}` : fee === null && c.earned ? `dalle ore: ${money(c.earned)}` : "";
+      return `<div class="payrow"><label for="fe-${esc(p)}">${esc(personName(p))}${note ? `<small>${note}</small>` : ""}</label><input id="fe-${esc(p)}" data-pay="${esc(p)}" class="money-in" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Importo" value="${fee ?? ""}"></div>`;
+    }).join("");
+    showErr($("#fe-err"), "");
+    openSheet("#d-fees");
+    const el = $$("#fe-rows input").find((i) => i.dataset.pay === pid) || $("#fe-rows input"); el?.focus(); el?.select();
+  }
+  $("#d-fees form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const err = $("#fe-err"), j = state.jobs.find((x) => x.id === feesJob);
+    if (!j) return $("#d-fees").close();
+    const modelPay = { ...(j.modelPay || {}) };
+    for (const i of $$("#fe-rows input")) {
+      const v = i.value.trim(), n = parseFloat(v);
+      if (i.validity.badInput || (v !== "" && !(n >= 0))) return showErr(err, `Inserisci un importo valido per ${personName(i.dataset.pay)}, oppure lascia vuoto.`);
+      if (v === "") delete modelPay[i.dataset.pay]; else modelPay[i.dataset.pay] = round2(n);
+    }
+    attempt(e.currentTarget, err, async () => { await save("jobs", { ...j, modelPay }); $("#d-fees").close(); toast("Compensi aggiornati"); });
+  });
+
+  // ---------- Lavori (admins): one row per job and where its money is ----------
+  const lvUI = { status: "", q: "" };
+  const LV = { pending: ["In attesa del cliente", "wait"], received: ["Ricevuto dal cliente", "inv"], topay: ["Da pagare ai modelli", "owed"], paid: ["Modelli pagati", "paid"] };
+  // Worked out from the payments, so it can't disagree with them. The client side comes first: until
+  // they pay it's pending. Then someone is due (topay), everyone has been paid (paid), or nothing is
+  // due yet: job still on, pay not entered or nobody booked (received).
+  function jobStatus(j, bal) {
+    const st = settle(j), roleOk = (c) => isModel(state.people.find((p) => p.id === c.pid));
+    const owed = st.crew.filter((c) => !c.done && !c.idle), noFee = st.crew.filter((c) => c.noFee).length;
+    const key = !st.clientPaid ? "pending" : owed.length ? "topay" : st.nOwed && st.crewDone && !noFee ? "paid" : "received";
+    let [label, cls] = LV[key];
+    if (key === "topay" && !owed.some(roleOk)) label = "Da pagare ai tecnici";
+    if (key === "paid" && !st.crew.some((c) => c.done && roleOk(c))) label = "Tecnici pagati";
+    const notes = [];
+    if (noFee) notes.push(noFee === 1 ? "1 compenso da inserire" : `${noFee} compensi da inserire`);
+    if (key !== "paid" && st.nPaid) notes.push(`${st.nPaid} su ${st.nOwed} già pagati`);
+    if (key === "received" && st.crew.some((c) => c.later)) notes.push("compensi dovuti a fine lavoro");
+    // Paid with a payment not tied to this job: say so, or they'd be paid twice.
+    const covered = key === "topay" ? owed.filter((c) => (bal.get(c.pid)?.wageDue || 0) < c.due - 0.004) : [];
+    if (covered.length) notes.push(`dal saldo risulta già pagato, anche in parte: ${covered.map((c) => esc(personName(c.pid))).join(", ")}`);
+    return { key, label, cls, notes, st, owed };
+  }
+  function renderLavori() {
+    if (!isAdmin()) return;
+    const el = $("#lv");
+    if (!state.jobs.length) { $("#lv-status").innerHTML = `<option value="">Tutti gli stati</option>`; el.innerHTML = empty("Ancora nessun lavoro", "Aggiungi un lavoro con cliente, persone e importi: qui vedi a che punto è.", "job-add", "Nuovo lavoro"); return; }
+    const q = lvUI.q.trim().toLowerCase(), bal = balances();
+    const all = state.jobs.filter((j) => !q || [j.client, j.title, j.location, ...crewOf(j).map(personName)].some((v) => (v || "").toLowerCase().includes(q)))
+      .map((j) => ({ j, s: jobStatus(j, bal) })).sort((a, b) => byStart(b.j, a.j));
+    const opts = `<option value="">Tutti gli stati · ${all.length}</option>` + Object.entries(LV).map(([k, [l]]) => `<option value="${k}">${l} · ${all.filter((x) => x.s.key === k).length}</option>`).join("");
+    const sel = $("#lv-status"); if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; } sel.value = lvUI.status;
+    const rows = all.filter((x) => !lvUI.status || x.s.key === lvUI.status);
+    if (!rows.length) { el.innerHTML = empty("Nessun lavoro corrisponde", "Prova un altro stato o un'altra ricerca."); return; }
+    el.innerHTML = `<div class="tablebox lv"><table><thead><tr><th>Lavoro</th><th>Cliente</th><th>Persone</th><th class="n">Cliente → noi</th><th class="n">Noi → squadra</th><th>Stato</th><th></th></tr></thead><tbody>${rows.map(({ j, s }) => {
+      const mm = jobMoney(j), crew = s.st.crew, team = round2(crew.reduce((t, c) => t + c.earned, 0)), fp = feePeople(j);
+      const act = j.archived ? "" : s.key === "pending" ? (noAmount(j) ? `<button class="btn sm" type="button" data-act="job-edit" data-id="${j.id}">Inserisci importo</button>` : `<button class="btn sm" type="button" data-act="job-inv" data-v="paid" data-id="${j.id}">Ha pagato</button>`)
+        : s.key === "topay" ? `<button class="btn sm primary" type="button" ${s.owed.length === 1 ? `data-act="job-pay" data-person="${s.owed[0].pid}"` : `data-act="job-open"`} data-id="${j.id}">Paga${s.owed.length > 1 ? ` (${s.owed.length})` : ""}</button>` : "";
+      return `<tr>
+        <td class="lv-job"><button class="comp-name" type="button" data-act="job-open" data-id="${j.id}">${esc(j.title || jobName(j))}</button><span class="sub">${jobRange(j)}${j.archived ? " · archiviato" : ""} ${unsyncedTag("jobs", j.id)}</span></td>
+        <td data-l="Cliente">${esc(j.client || "—")}</td>
+        <td data-l="Persone">${crew.length ? crew.map((c) => esc(personName(c.pid))).join(", ") : `<span class="muted">Nessuno</span>`}</td>
+        <td class="n" data-l="Cliente → noi">${noAmount(j) ? `<span class="muted">—</span>` : billedLabel(j, mm)}</td>
+        <td class="n" data-l="Noi → squadra">${money(team)}</td>
+        <td class="lv-st"><span class="pill ${s.cls}">${s.label}</span>${s.notes.map((n) => `<span class="sub">${n}</span>`).join("")}</td>
+        <td class="lv-act"><span>${fp.length && !j.archived ? `<button class="btn quiet sm" type="button" data-act="job-fees" data-id="${j.id}">Compensi</button>` : ""}${act}</span></td>
+      </tr>`;
+    }).join("")}</tbody></table></div>`;
+  }
+  $("#lv-status").addEventListener("change", (e) => { lvUI.status = e.target.value; renderLavori(); });
+  $("#lv-q").addEventListener("input", (e) => { lvUI.q = e.target.value; renderLavori(); });
+
   // Booking select in the hours and receipt forms
   function jobOptions(sel, selected) {
     const today = isoDay(), from = addDays(today, -60), to = addDays(today, 30);
@@ -2507,6 +2594,7 @@ ${docCss()}
         if (t.dataset.act === "job-mark") crewPaid[pid] = isoDay(); else delete crewPaid[pid];
         return save("jobs", { ...j, crewPaid }).then(() => toast(t.dataset.act === "job-mark" ? `${personName(pid)}: segnato come pagato per questo lavoro` : "Segno rimosso"));
       }
+      case "job-fees": return openFees(id, t.dataset.person);
       case "job-fattura": {
         const j = state.jobs.find((x) => x.id === id), pid = t.dataset.person;
         if (!j || !isAdmin() || j.archived) return;
@@ -2850,10 +2938,10 @@ ${docCss()}
   $("#cal-role").addEventListener("change", (e) => { cui.role = e.target.value; renderCalendar(); });
 
   // ---------- Routing ----------
-  const TABS = ["calendar", "team", "hours", "receipts", "payments", "agency", "settings", "me"];
+  const TABS = ["calendar", "jobs", "team", "hours", "receipts", "payments", "agency", "settings", "me"];
   function route() {
     let h = location.hash.slice(1);
-    if (h === "jobs") { cui.view = "list"; h = "calendar"; history.replaceState(null, "", "#calendar"); }
+    if (h === "jobs" && !isAdmin()) { cui.view = "list"; h = "calendar"; history.replaceState(null, "", "#calendar"); }
     if ((h === "payments" || h === "agency") && !isAdmin()) h = ""; // staff see their payments on their own page
     // Office lands on the calendar, linked staff on their own page.
     ui.tab = TABS.includes(h) ? h : isAdmin() ? "calendar" : staffMe() ? "me" : "team";
@@ -3058,7 +3146,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=6"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=7"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

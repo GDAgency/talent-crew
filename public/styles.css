@@ -1171,3 +1171,22 @@ path.k-out { fill: var(--ag-out); } path.k-profit { fill: var(--ag-profit); }
 @media (max-width: 820px) { .ag-legend b { font-size: 16px; } .nav a { padding-left: 2px; padding-right: 2px; } }
 #ag-now .summary .big { font-size: 32px; white-space: nowrap; }
 @media (max-width: 820px) { #ag-now .summary .big { font-size: 20px; } .ag-miss { margin: -4px 0 16px; } }
+
+/* ---------- Lavori ---------- */
+.payrow small { display: block; font-weight: 500; font-size: var(--t-sm); color: var(--muted); }
+.lv td { vertical-align: top; }
+.lv .comp-name { font-size: 18px; text-align: left; }
+.lv-st .pill { display: inline-block; }
+.lv-act span { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 820px) {
+  .nav a { font-size: 9.5px; letter-spacing: 0; padding-left: 1px; padding-right: 1px; }
+  .lv, .lv table, .lv tbody, .lv tr, .lv td { display: block; width: 100%; min-width: 0; }
+  .lv { overflow-x: hidden; }
+  .lv thead { display: none; }
+  .lv tr { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .lv tr:last-child { border-bottom: 0; }
+  .lv td, .lv td.n { padding: 2px 0; border: 0; text-align: left; white-space: normal; }
+  .lv td[data-l] { display: flex; gap: 12px; justify-content: space-between; text-align: right; }
+  .lv td[data-l]::before { content: attr(data-l); flex: none; color: var(--muted); font-family: var(--f-body); font-size: var(--t-sm); }
+  .lv-st { padding-top: 6px !important; } .lv-act { padding-top: 8px !important; }
+}

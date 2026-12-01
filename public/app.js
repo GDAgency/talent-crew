@@ -2414,6 +2414,7 @@ ${docCss()}
     $("#jf-inv").value = invOf(j);
     $("#jf-clients").innerHTML = [...new Set(state.jobs.map((x) => (x.client || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, locale)).map((c) => `<option value="${esc(c)}"></option>`).join("");
     jfPay = new Map(Object.entries(j.modelPay || {}).map(([k, v]) => [k, v == null ? "" : String(v)]));
+    $("#jf-new").value = "";
     pickPeople(new Set(j.people || []));
     billingLabel();
     $("#jf-del").hidden = !id; disarm($("#jf-del"), "Elimina");
@@ -2438,9 +2439,31 @@ ${docCss()}
     $("#jf-people").innerHTML = people.length ? people.map((p) => {
       const clash = date && state.jobs.find((o) => o.id !== editingJob && (o.people || []).includes(p.id) && o.date <= end && date <= jobEnd(o));
       return `<label class="pickp"><input type="checkbox" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}><span class="nm">${esc(p.name)}</span><span class="rl ${clash ? "clash" : ""}">${clash ? `Già su ${esc(jobName(clash))}` : roleLabel(p.role)}</span></label>`;
-    }).join("") : `<p class="hint">Prima aggiungi le persone alla squadra, poi prenotale qui.</p>`;
+    }).join("") : `<p class="hint">Ancora nessuno in squadra. Scrivi qui sotto il nome del primo modello.</p>`;
     paintModelPay();
   }
+  // A model who isn't in the team yet: added to the team and booked here, then straight to the fee.
+  async function addModelHere() {
+    const inp = $("#jf-new"), btn = $("#jf-new-add"), err = $("#jf-err");
+    const clean = (s) => (s || "").trim().replace(/\s+/g, " "), name = clean(inp.value);
+    if (btn.disabled) return;
+    if (!name) { inp.focus(); return; }
+    btn.disabled = true; showErr(err, "");
+    try {
+      // Same name already in the team: book that person instead of making a double.
+      const key = name.toLocaleLowerCase(locale), had = state.people.find((p) => clean(p.name).toLocaleLowerCase(locale) === key);
+      const p = had || await save("people", { name, role: "model", ...payTerms(), speciality: "", phone: "", location: "", locationAt: Date.now() });
+      inp.value = "";
+      pickPeople(pickedPeople().add(p.id));
+      const fee = $$("#jf-pay input").find((i) => i.dataset.pay === p.id);
+      (fee || inp).focus();
+      toast(had ? `${p.name} è già in squadra: prenotato/a` : `${p.name} aggiunto/a alla squadra`);
+    } catch (e) {
+      console.error(e); showErr(err, e.msg || "Impossibile salvare su questo dispositivo. Libera un po' di spazio e riprova.");
+    } finally { btn.disabled = false; }
+  }
+  $("#jf-new-add").addEventListener("click", addModelHere);
+  $("#jf-new").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addModelHere(); } });
   function billingLabel() { $("#jf-amount-lbl").textContent = $("#jf-billing").value === "hourly" ? "Tariffa oraria al cliente" : "Compenso dal cliente"; }
   $("#jf-billing").addEventListener("change", billingLabel);
   $("#jf-date").addEventListener("change", () => pickPeople(pickedPeople()));
@@ -2454,6 +2477,8 @@ ${docCss()}
     if (!date) return showErr(err, "Scegli la data del lavoro.");
     if (end && end < date) return showErr(err, "La data di fine è precedente alla data di inizio.");
     if (!(amt >= 0)) return showErr(err, "Inserisci quanto paga il cliente, oppure lascia vuoto.");
+    const typedName = $("#jf-new").value.trim();
+    if (typedName) { $("#jf-new").focus(); return showErr(err, `Premi "Aggiungi modello" per prenotare ${typedName}, oppure cancella il nome.`); }
     const modelPay = {};
     for (const p of pickedModels()) {
       const typed = jfPay.get(p.id) ?? "", fee = parseFloat(typed), el = $$("#jf-pay input").find((i) => i.dataset.pay === p.id);
@@ -3202,7 +3227,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=8"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=9"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

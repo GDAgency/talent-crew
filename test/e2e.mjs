@@ -462,6 +462,25 @@ await step("sign-up and customers", async () => {
   ok("staff never receive customer requests", sr === 0, sr);
 });
 
+await step("new model from the job form", async () => {
+  await a.goto(ADMIN + "/#calendar"); await a.waitForSelector('[data-view="calendar"]:not([hidden])'); await a.click('[data-view="calendar"] [data-act="job-add"]'); await a.waitForSelector("#d-jobform[open]");
+  const n0 = await a.locator("#jf-people input").count();
+  await a.fill("#jf-client", "Cliente prova"); await a.check(`#jf-people input[value="${ids["Luca Bianchi"]}"]`);
+  await a.fill("#jf-new", "Sara Nuova"); await a.click('#d-jobform [type="submit"]');
+  ok("a typed name not yet added isn't lost on save", await a.isVisible("#d-jobform") && (await a.textContent("#jf-err")).includes("Sara Nuova"));
+  await a.press("#jf-new", "Enter"); await a.waitForSelector('#jf-pay .payrow:has-text("Sara Nuova")');
+  ok("new model is added and booked, the rest of the form is kept", (await a.locator("#jf-people input").count()) === n0 + 1 && (await a.locator("#jf-people input:checked").count()) === 2 && (await a.inputValue("#jf-client")) === "Cliente prova");
+  ok("cursor moves to the new model's fee", await a.evaluate(() => !!document.activeElement.dataset.pay));
+  await a.keyboard.type("321"); await a.fill("#jf-new", " sara  NUOVA "); await a.click("#jf-new-add"); await a.waitForTimeout(400);
+  ok("same name again makes no double and keeps the fee", (await a.locator("#jf-people input").count()) === n0 + 1 && (await a.inputValue("#jf-pay input")) === "321");
+  await a.locator("#jf-new").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/19-job-new-model.png" });
+  const vp = a.viewportSize(); await a.setViewportSize({ width: 375, height: 760 }); await a.locator("#jf-new").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/19b-job-new-model-phone.png" }); await a.setViewportSize(vp);
+  await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden); await synced(a); await a.waitForTimeout(800);
+  const rs = await a.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);
+  const p = rs.find((r) => r.c === "people" && r.data.name === "Sara Nuova"), j = rs.find((r) => r.c === "jobs" && r.data.client === "Cliente prova");
+  ok("server has the model, booked with the fee", p?.data.role === "model" && j?.data.people.includes(p.id) && j.data.modelPay[p.id] === 321, j?.data);
+});
+
 console.log("errors:", errors.length ? errors : "none");
 const passed = results.filter((r) => r[0] === "PASS").length;
 console.log(`${passed}/${results.length} passed`);

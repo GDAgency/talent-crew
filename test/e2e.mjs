@@ -552,6 +552,28 @@ await step("payment details and payment notes", async () => {
   ok("staff never get the payment note", sj && !("payNote" in sj.data), sj?.data);
 });
 
+await step("payment details in the person form", async () => {
+  const recs = () => a.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);
+  await a.goto(ADMIN + "/#team"); await a.waitForSelector('[data-view="team"]:not([hidden])');
+  await a.click('.view-actions [data-act="add-person"]'); await a.waitForSelector("#d-person[open]");
+  await a.fill("#pf-name", "Elena Conti"); await a.selectOption("#pf-role", "model");
+  await a.fill("#pf-holder", "Elena Conti"); await a.fill("#pf-iban", "IT60 X054 2811 1010 0000 0123 450"); await a.click('#d-person [type="submit"]');
+  ok("person form catches a wrong IBAN", (await a.textContent("#pf-err")).includes("IBAN non è valido"));
+  await a.fill("#pf-iban", "IT60 X054 2811 1010 0000 0123 456"); await a.fill("#pf-other", "Oppure Satispay");
+  await a.locator("#pf-coords").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/22-person-form-coords.png" });
+  await a.click('#d-person [type="submit"]'); await a.waitForSelector("#d-person", hidden); await synced(a); await a.waitForTimeout(400);
+  let e = (await recs()).find((r) => r.c === "people" && r.data.name === "Elena Conti");
+  ok("new model saved with payment details", e?.data.iban === "IT60X0542811101000000123456" && e.data.payOther === "Oppure Satispay" && e.data.payHolder === "Elena Conti", e?.data);
+  // Editing: details are filled in, and changes are kept.
+  await a.evaluate((id) => document.querySelector(`[data-act="edit-person"][data-id="${id}"]`)?.click(), e.id);
+  if (!(await a.isVisible("#d-person"))) { await a.evaluate((id) => document.querySelector(`[data-act="detail"][data-id="${id}"]`).click(), e.id); await a.waitForSelector("#d-detail[open]"); await a.click('#d-detail [data-act="edit-person"]'); }
+  await a.waitForSelector("#d-person[open]");
+  ok("editing shows the saved details", (await a.inputValue("#pf-iban")) === "IT60 X054 2811 1010 0000 0123 456" && (await a.inputValue("#pf-holder")) === "Elena Conti");
+  await a.fill("#pf-iban", ""); await a.fill("#pf-other", "Pagare all'agenzia Nova"); await a.click('#d-person [type="submit"]'); await a.waitForSelector("#d-person", hidden); await synced(a); await a.waitForTimeout(400);
+  e = (await recs()).find((r) => r.id === e.id);
+  ok("edited details are saved", e.data.iban === "" && e.data.payOther === "Pagare all'agenzia Nova", e.data);
+});
+
 console.log("errors:", errors.length ? errors : "none");
 const passed = results.filter((r) => r[0] === "PASS").length;
 console.log(`${passed}/${results.length} passed`);

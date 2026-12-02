@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Lumia">
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=11">
-<script src="app.js?v=11" defer></script>
+<link rel="stylesheet" href="styles.css?v=12">
+<script src="app.js?v=12" defer></script>
 </head>
 <body>
 
@@ -325,6 +325,12 @@
       <div class="field"><label for="pf-spec">Specialità</label><input id="pf-spec" placeholder="Sfilata, editoriale, luci, trucco e parrucco…" autocomplete="off"></div>
       <div class="field"><label for="pf-loc">Posizione attuale</label><input id="pf-loc" placeholder="Piazza Duomo 20, Milano" autocomplete="off"></div>
       <div class="field"><label for="pf-phone">Telefono</label><input id="pf-phone" type="tel" autocomplete="off"></div>
+      <fieldset class="terms" id="pf-coords"><legend>Coordinate di pagamento</legend>
+        <div class="field"><label for="pf-holder">Intestatario del conto</label><input id="pf-holder" placeholder="Nome e cognome, o la ditta" autocomplete="off"></div>
+        <div class="field"><label for="pf-iban">IBAN</label><input id="pf-iban" class="mono" placeholder="IT60 X054 2811 1010 0000 0123 456" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+        <div class="field"><label for="pf-other">Altro</label><textarea id="pf-other" rows="2" placeholder="PayPal, Satispay, oppure a chi pagare al posto suo (agenzia madre, società…)"></textarea></div>
+        <p class="hint">Facoltative. Le vedono solo l'ufficio e la persona stessa, che può anche aggiornarle dalla sua pagina.</p>
+      </fieldset>
       <div class="err" id="pf-err" hidden></div>
       <div class="sheet-foot">
         <button class="btn danger left" type="button" id="pf-del" hidden>Elimina</button>

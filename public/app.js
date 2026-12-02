@@ -970,6 +970,7 @@
     $("#pf-name").value = p.name || ""; $("#pf-role").value = p.role || "model"; $("#pf-rate").value = p.rate ?? "";
     fillPersonTerms(p);
     $("#pf-spec").value = p.speciality || ""; $("#pf-loc").value = p.location || ""; $("#pf-phone").value = p.phone || "";
+    $("#pf-holder").value = p.payHolder || ""; $("#pf-iban").value = ibanFmt(p.iban); $("#pf-other").value = p.payOther || "";
     $("#pf-del").hidden = !id; disarm($("#pf-del"), "Elimina");
     showErr($("#pf-err"), "");
     openSheet("#d-person"); $("#pf-name").focus();
@@ -982,10 +983,13 @@
     const prevP = state.people.find((x) => x.id === editingPerson);
     const terms = $("#pf-role").value === "model" ? (prevP ? {} : payTerms()) : personFormTerms();
     if (typeof terms === "string") return showErr(err, terms);
+    const iban = $("#pf-iban").value.replace(/\s+/g, "").toUpperCase();
+    if (iban && !ibanOk(iban)) { $("#pf-iban").focus(); return showErr(err, "Questo IBAN non è valido: controlla lettere e cifre. Se non è un IBAN, scrivilo in «Altro»."); }
     attempt(form, err, async () => {
       const prev = prevP;
       const location = $("#pf-loc").value.trim();
-      const data = { ...(prev || {}), name, role: $("#pf-role").value, ...terms, speciality: $("#pf-spec").value.trim(), phone: $("#pf-phone").value.trim(), location };
+      const data = { ...(prev || {}), name, role: $("#pf-role").value, ...terms, speciality: $("#pf-spec").value.trim(), phone: $("#pf-phone").value.trim(), location,
+        payHolder: $("#pf-holder").value.trim(), iban, payOther: $("#pf-other").value.trim() };
       if (!prev || (prev.location || "") !== location) data.locationAt = Date.now();
       await save("people", data);
       $("#d-person").close(); toast(prev ? "Salvato" : `${name} aggiunto/a alla squadra`);
@@ -3296,7 +3300,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=11"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=12"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

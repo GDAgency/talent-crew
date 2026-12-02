@@ -481,6 +481,32 @@ await step("new model from the job form", async () => {
   ok("server has the model, booked with the fee", p?.data.role === "model" && j?.data.people.includes(p.id) && j.data.modelPay[p.id] === 321, j?.data);
 });
 
+await step("job notes on the calendar and in Lavori", async () => {
+  const NOTE = "Portare i tacchi neri\nChiedere di Giulia";
+  await a.goto(ADMIN + "/#calendar"); await a.waitForSelector('[data-view="calendar"]:not([hidden])');
+  await a.click('#cal-seg [data-cv="list"]'); await a.waitForTimeout(300);
+  await a.click('.jcard:has-text("Campagna inverno")'); await a.waitForSelector("#d-job[open]");
+  await a.click('#d-job [data-act="job-edit"]'); await a.waitForSelector("#d-jobform[open]");
+  await a.fill("#jf-notes", NOTE); await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden);
+  if (await a.isVisible("#d-job")) await a.keyboard.press("Escape");
+  await a.waitForTimeout(300);
+  ok("notes stay hidden until asked for", (await a.locator(".jcard .jnote").count()) === 0);
+  await a.check('[data-view="calendar"] .notes-on'); await a.waitForTimeout(300);
+  ok("job board shows the notes", (await a.textContent('.jcard:has-text("Campagna inverno") .jnote')).includes("tacchi neri"));
+  await a.click('#cal-seg [data-cv="week"]'); await a.waitForTimeout(400);
+  ok("calendar block shows the notes", (await a.locator('.ev:has-text("Campagna inverno") .ev-notes').first().textContent()).includes("tacchi neri"));
+  await a.locator('.ev:has-text("Campagna inverno")').first().scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/20-calendar-notes.png" });
+  await a.click('#cal-seg [data-cv="month"]'); await a.waitForTimeout(400);
+  ok("month view: the day's list shows the notes", (await a.locator('.cal-agenda .jnote').first().textContent()).includes("tacchi neri"));
+  await a.goto(ADMIN + "/#jobs"); await a.waitForSelector('[data-view="jobs"]:not([hidden])'); await a.waitForTimeout(300);
+  ok("Lavori shows the notes, switch remembered", await a.isChecked('[data-view="jobs"] .notes-on') && (await a.textContent('#lv tr:has-text("Campagna inverno") .jnote')).includes("Giulia"));
+  await a.screenshot({ path: OUT + "/20b-lavori-notes.png" });
+  await a.uncheck('[data-view="jobs"] .notes-on'); await a.waitForTimeout(300);
+  ok("switch off hides them again", (await a.locator("#lv .jnote").count()) === 0);
+  await a.check('[data-view="jobs"] .notes-on');
+  const vp = a.viewportSize(); await a.setViewportSize({ width: 375, height: 760 }); await a.goto(ADMIN + "/#calendar"); await a.waitForTimeout(500); await a.click('#cal-seg [data-cv="day"]'); await a.waitForTimeout(400); await a.screenshot({ path: OUT + "/20c-calendar-notes-phone.png" }); await a.locator('.ev:has-text("Campagna inverno")').first().scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/20d-calendar-notes-phone-block.png" }); await a.setViewportSize(vp);
+});
+
 console.log("errors:", errors.length ? errors : "none");
 const passed = results.filter((r) => r[0] === "PASS").length;
 console.log(`${passed}/${results.length} passed`);

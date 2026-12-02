@@ -591,6 +591,12 @@ dialog::backdrop { background: var(--scrim); }
 .jclient { font-size: var(--t-xs); font-weight: 600; letter-spacing: .11em; text-transform: uppercase; color: var(--muted); overflow-wrap: anywhere; }
 .jtitle { font-family: var(--f-display); font-stretch: 100%; font-weight: 700; font-size: 17px; line-height: 1.2; overflow-wrap: anywhere; }
 .jmeta { font-size: var(--t-sm); color: var(--ink-2); overflow-wrap: anywhere; }
+/* Job notes, shown with the "Mostra note" switch */
+.notes-tgl { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 4px; font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.notes-tgl input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.jnote { display: block; margin-top: 2px; padding-left: 8px; border-left: 2px solid var(--line-strong); font-size: var(--t-sm); color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
+.lv-job .jnote { margin-top: 6px; font-weight: 400; }
+.ag-line .jnote { margin-top: 3px; }
 .jcrew { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; margin-top: 6px; font-size: var(--t-sm); }
 .crew-chip { padding: 1px 8px; border-radius: 999px; background: var(--sunken); color: var(--ink-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .jmoney { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
@@ -964,7 +970,8 @@ details.more > .grid2, details.more > .field { margin-top: 4px; }
 .ev-sub { color: var(--ink-2); }
 .ev-note { color: var(--ev); font-weight: 600; font-size: 10.5px; }
 .ev.short { flex-direction: row; gap: 6px; align-items: center; padding-top: 2px; padding-bottom: 2px; white-space: nowrap; }
-.ev.short .ev-sub, .ev.short .ev-note, .ev.short .ev-who { display: none; }
+.ev-notes { color: var(--ink-2); font-style: italic; white-space: pre-line; overflow-wrap: anywhere; }
+.ev.short .ev-sub, .ev.short .ev-note, .ev.short .ev-who, .ev.short .ev-notes { display: none; }
 .ev.flat { position: static; }
 .hint-add { margin-left: auto; font-style: italic; }
 @media (max-width: 820px) { .hint-add { margin-left: 0; flex-basis: 100%; } .tg-in { grid-template-columns: 46px repeat(var(--cols), minmax(var(--colmin), 1fr)); } }
@@ -1039,7 +1046,8 @@ details.more > .grid2, details.more > .field { margin-top: 4px; }
   .cal-bar { gap: 8px; margin-bottom: 10px; }
   .cal-bar .seg { flex: 1 1 100%; }
   .cal-bar .grow { display: none; }
-  .cal-nav { flex: 1 1 0; gap: 4px; }
+  .cal-nav { flex: 1 1 100%; gap: 4px; }
+  .cal-bar .notes-tgl { margin-right: auto; }
   .cal-nav .btn.sm { min-height: 36px; }
   .cal-nav .btn.icon { width: 36px; }
   .cal-title { font-size: 14.5px; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; }

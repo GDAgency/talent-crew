@@ -2071,6 +2071,7 @@ ${docCss()}
         ${j.client && j.title ? `<span class="jclient">${esc(j.client)}</span>` : ""}
         <span class="jtitle">${esc(jobName(j))}</span>
         ${meta ? `<span class="jmeta">${meta}</span>` : ""}
+        ${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}
         <span class="jcrew">${crew.length ? crew.map((id) => `<span class="crew-chip">${esc(personName(id))}</span>`).join("") : `<span class="muted">Ancora nessuno prenotato</span>`}${unsyncedTag("jobs", j.id)}</span>
       </span>${bill}
     </button>`;
@@ -2580,7 +2581,7 @@ ${docCss()}
       const act = j.archived ? "" : s.key === "pending" ? (noAmount(j) ? `<button class="btn sm" type="button" data-act="job-edit" data-id="${j.id}">Inserisci importo</button>` : `<button class="btn sm" type="button" data-act="job-inv" data-v="paid" data-id="${j.id}">Ha pagato</button>`)
         : s.key === "topay" ? `<button class="btn sm primary" type="button" ${s.owed.length === 1 ? `data-act="job-pay" data-person="${s.owed[0].pid}"` : `data-act="job-open"`} data-id="${j.id}">Paga${s.owed.length > 1 ? ` (${s.owed.length})` : ""}</button>` : "";
       return `<tr>
-        <td class="lv-job"><button class="comp-name" type="button" data-act="job-open" data-id="${j.id}">${esc(j.title || jobName(j))}</button><span class="sub">${jobRange(j)}${j.archived ? " · archiviato" : ""} ${unsyncedTag("jobs", j.id)}</span></td>
+        <td class="lv-job"><button class="comp-name" type="button" data-act="job-open" data-id="${j.id}">${esc(j.title || jobName(j))}</button><span class="sub">${jobRange(j)}${j.archived ? " · archiviato" : ""} ${unsyncedTag("jobs", j.id)}</span>${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}</td>
         <td data-l="Cliente">${esc(j.client || "—")}</td>
         <td data-l="Persone">${crew.length ? crew.map((c) => esc(personName(c.pid))).join(", ") : `<span class="muted">Nessuno</span>`}</td>
         <td class="n" data-l="Cliente → noi">${noAmount(j) ? `<span class="muted">—</span>` : billedLabel(j, mm)}</td>
@@ -2704,6 +2705,17 @@ ${docCss()}
   // Where everyone is, day by day, from three sources: jobs they're booked on (planned),
   // hours they logged (worked) and locations they reported (check-ins, fetched from the
   // server's history; the latest one is also on the person). Staff see only themselves.
+  // "Mostra note": job notes on the calendar and in Lavori. Remembered on this device.
+  let showNotes = false;
+  try { showNotes = localStorage.getItem("tc-show-notes") === "1"; } catch { /* private mode */ }
+  const jobNotes = (j) => (showNotes && j && (j.notes || "").trim()) || "";
+  function syncNotesToggles() { for (const c of $$(".notes-on")) c.checked = showNotes; }
+  for (const c of $$(".notes-on")) c.addEventListener("change", (e) => {
+    showNotes = e.target.checked; syncNotesToggles();
+    try { localStorage.setItem("tc-show-notes", showNotes ? "1" : "0"); } catch { /* private mode */ }
+    render();
+  });
+  syncNotesToggles();
   const cui = { view: matchMedia("(max-width: 820px)").matches ? "day" : "week", anchor: isoDay(), sel: isoDay(), role: "" };
   const checkins = { key: "", list: [], at: 0, busy: false };
   const parseDay = (iso) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); };
@@ -2750,7 +2762,7 @@ ${docCss()}
     for (const j of state.jobs) {
       if (!j.date || jobEnd(j) < start || j.date > end) continue;
       for (const d of daysOf(j.date < start ? start : j.date, jobEnd(j) > end ? end : jobEnd(j)))
-        for (const pid of crewOf(j)) add(d, pid, { kind: "job", loc: j.location || "", title: jobName(j), call: j.call || "", jobId: j.id });
+        for (const pid of crewOf(j)) add(d, pid, { kind: "job", loc: j.location || "", title: jobName(j), call: j.call || "", jobId: j.id, notes: jobNotes(j) });
     }
     for (const s of state.shifts) {
       if (!s.date) continue;
@@ -2857,8 +2869,8 @@ ${docCss()}
       mine.forEach((s) => used.add(s.id));
       const clocked = mine.filter((s) => toMin(s.start) != null && toMin(s.end) != null);
       const logged = mine.reduce((a, s) => a + (Number(s.hours) || 0), 0);
-      if (clocked.length) for (const s of clocked) { const [a, b] = span(toMin(s.start), toMin(s.end)); timed.push({ kind: "shift", s: a, e: b, title: jobName(j), sub: s.location || j.location || "", shiftId: s.id, jobId: j.id, pending: approvalOf(s) === "pending", note: hrs(s.hours) }); }
-      else { const sp = jobSpan(j, day), ev = { kind: "job", title: jobName(j), sub: j.location || "", jobId: j.id, note: logged ? `${hrs(logged)} registrate` : "" }; if (sp) timed.push({ ...ev, s: sp[0], e: sp[1] }); else allday.push(ev); }
+      if (clocked.length) for (const s of clocked) { const [a, b] = span(toMin(s.start), toMin(s.end)); timed.push({ kind: "shift", s: a, e: b, title: jobName(j), sub: s.location || j.location || "", jnotes: jobNotes(j), shiftId: s.id, jobId: j.id, pending: approvalOf(s) === "pending", note: hrs(s.hours) }); }
+      else { const sp = jobSpan(j, day), ev = { kind: "job", title: jobName(j), sub: j.location || "", jnotes: jobNotes(j), jobId: j.id, note: logged ? `${hrs(logged)} registrate` : "" }; if (sp) timed.push({ ...ev, s: sp[0], e: sp[1] }); else allday.push(ev); }
     }
     for (const s of state.shifts) {
       if (s.personId !== pid || s.date !== day || used.has(s.id)) continue;
@@ -2876,7 +2888,7 @@ ${docCss()}
       const crew = crewOf(j).filter((id) => ids.has(id));
       if (!crew.length && (cui.role || crewOf(j).length)) continue;
       const done = new Set(state.shifts.filter((s) => s.jobId === j.id && s.date === day).map((s) => s.personId)).size;
-      const ev = { kind: "job", title: jobName(j), sub: j.location || "", jobId: j.id, who: crew.length ? crew.map(first).join(", ") : "Nessuno prenotato", note: done ? `ore registrate ${done}/${crew.length}` : "" };
+      const ev = { kind: "job", title: jobName(j), sub: j.location || "", jnotes: jobNotes(j), jobId: j.id, who: crew.length ? crew.map(first).join(", ") : "Nessuno prenotato", note: done ? `ore registrate ${done}/${crew.length}` : "" };
       const sp = jobSpan(j, day); if (sp) timed.push({ ...ev, s: sp[0], e: sp[1] }); else allday.push(ev);
     }
     for (const s of state.shifts) {
@@ -2902,8 +2914,8 @@ ${docCss()}
     return list;
   }
   const evAct = (ev) => (ev.shiftId && (isAdmin() || state.shifts.find((s) => s.id === ev.shiftId)?.by === me.id) ? `data-act="edit-shift" data-id="${ev.shiftId}"` : ev.jobId ? `data-act="job-open" data-id="${ev.jobId}"` : "disabled");
-  const evBody = (ev, time) => `${time ? `<span class="ev-t">${time}</span>` : ""}<b>${esc(ev.title)}</b>${ev.who ? `<span class="ev-who">${esc(ev.who)}</span>` : ""}${ev.sub ? `<span class="ev-sub">${esc(ev.sub)}</span>` : ""}${ev.note ? `<span class="ev-note">${esc(ev.note)}</span>` : ""}${ev.pending ? `<span class="ev-note">in attesa di approvazione</span>` : ""}`;
-  const evTitle = (ev, time) => esc([time, ev.title, ev.who, ev.sub, ev.note, ev.pending ? "In attesa di approvazione" : ""].filter(Boolean).join("\n"));
+  const evBody = (ev, time) => `${time ? `<span class="ev-t">${time}</span>` : ""}<b>${esc(ev.title)}</b>${ev.who ? `<span class="ev-who">${esc(ev.who)}</span>` : ""}${ev.sub ? `<span class="ev-sub">${esc(ev.sub)}</span>` : ""}${ev.note ? `<span class="ev-note">${esc(ev.note)}</span>` : ""}${ev.jnotes ? `<span class="ev-notes">${esc(ev.jnotes)}</span>` : ""}${ev.pending ? `<span class="ev-note">in attesa di approvazione</span>` : ""}`;
+  const evTitle = (ev, time) => esc([time, ev.title, ev.who, ev.sub, ev.note, ev.jnotes, ev.pending ? "In attesa di approvazione" : ""].filter(Boolean).join("\n"));
 
   // cols: [{ day, pid, head, cls, timed, allday, pins }]
   function timeGrid(cols, colMin) {
@@ -2977,7 +2989,7 @@ ${docCss()}
     const withInfo = people.filter((p) => m.has(p.id)), without = people.filter((p) => !m.has(p.id));
     const line = (e) => {
       let txt;
-      if (e.kind === "job") txt = `<b>${esc(e.title)}</b>${e.loc ? ` · ${esc(e.loc)}` : ""}${e.call ? ` · convocazione ${esc(e.call)}` : ""}`;
+      if (e.kind === "job") txt = `<b>${esc(e.title)}</b>${e.loc ? ` · ${esc(e.loc)}` : ""}${e.call ? ` · convocazione ${esc(e.call)}` : ""}${e.notes ? `<span class="jnote">${esc(e.notes)}</span>` : ""}`;
       else if (e.kind === "shift") txt = `<b>${hrs(e.hours)}</b>${e.start && e.end ? ` ${esc(e.start)}–${esc(e.end)}` : ""}${e.title ? ` · ${esc(e.title)}` : ""}${e.loc ? ` · ${esc(e.loc)}` : ""}${e.pending ? ` <span class="pill wait">In attesa</span>` : ""}`;
       else txt = `<b>${esc(e.loc)}</b> · alle ${hm(e.at)}`;
       const tag = e.kind === "job" ? `button type="button" data-act="job-open" data-id="${e.jobId}"` : "div";
@@ -3227,7 +3239,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=9"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=10"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

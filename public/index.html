@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Lumia">
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=9">
-<script src="app.js?v=9" defer></script>
+<link rel="stylesheet" href="styles.css?v=10">
+<script src="app.js?v=10" defer></script>
 </head>
 <body>
 
@@ -168,6 +168,7 @@
           <h2 class="cal-title" id="cal-title" aria-live="polite"></h2>
         </div>
         <span class="grow"></span>
+        <label class="notes-tgl"><input type="checkbox" class="notes-on"><span>Mostra note</span></label>
         <select class="admin cal-gridonly" id="cal-role" aria-label="Chi mostrare"><option value="">Tutti</option><option value="model">Modelli</option><option value="technician">Tecnici</option></select>
       </div>
       <div class="cal-gridonly" id="cal"></div>
@@ -193,6 +194,7 @@
       </div>
       <div class="filters">
         <select id="lv-status" aria-label="Stato"></select>
+        <label class="notes-tgl"><input type="checkbox" class="notes-on"><span>Mostra note</span></label>
         <span class="grow"></span>
         <input class="input search" id="lv-q" type="search" placeholder="Cerca lavoro, cliente o persona" aria-label="Cerca lavori">
       </div>

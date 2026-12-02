@@ -596,6 +596,16 @@ dialog::backdrop { background: var(--scrim); }
 .notes-tgl input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .jnote { display: block; margin-top: 2px; padding-left: 8px; border-left: 2px solid var(--line-strong); font-size: var(--t-sm); color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
 .lv-job .jnote { margin-top: 6px; font-weight: 400; }
+.jnote.paynote { border-left-color: var(--owed); color: var(--ink); }
+.jnote.paynote b { font-weight: 650; }
+#yf-jobnote { margin: 0; }
+.cj-t .jnote { font-weight: 400; }
+.paycoords { font-size: var(--t-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.paycoords .eyebrow { display: block; margin-bottom: 2px; }
+.paycoords .btn { margin-top: 6px; }
+.me-coords { margin-bottom: 22px; }
+.me-coords .paycoords { margin: 0; }
+.kv dd .btn { margin-top: 4px; }
 .ag-line .jnote { margin-top: 3px; }
 .jcrew { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; margin-top: 6px; font-size: var(--t-sm); }
 .crew-chip { padding: 1px 8px; border-radius: 999px; background: var(--sunken); color: var(--ink-2); font-size: 12px; font-weight: 600; white-space: nowrap; }

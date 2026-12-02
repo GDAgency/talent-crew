@@ -95,6 +95,22 @@
   const myPerson = () => (me?.personId ? state.people.find((p) => p.id === me.personId) || null : null);
   const staffMe = () => !isAdmin() && !!myPerson();
   // Staff see money (rates, hours, receipts, payments) only for themselves; the server sends nothing else.
+  // Payment details (IBAN and the like): the office and the person themselves.
+  const PAY_COORDS = ["payHolder", "iban", "payOther"];
+  const ibanFmt = (s) => (s || "").replace(/\s+/g, "").toUpperCase().replace(/(.{4})(?=.)/g, "$1 ");
+  function ibanOk(s) {
+    const v = s.replace(/\s+/g, "").toUpperCase();
+    if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(v)) return false;
+    let m = 0;
+    for (const ch of (v.slice(4) + v.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55))) m = (m * 10 + Number(ch)) % 97;
+    return m === 1;
+  }
+  const hasCoords = (p) => !!p && PAY_COORDS.some((k) => (p[k] || "").trim());
+  const coordsHtml = (p) => hasCoords(p) ? [p.payHolder ? `Intestato a <b>${esc(p.payHolder)}</b>` : "", p.iban ? `<span class="mono">${esc(ibanFmt(p.iban))}</span>` : "", p.payOther ? `<span class="pre">${esc(p.payOther)}</span>` : ""].filter(Boolean).join("<br>") : `<span class="muted">Non indicate</span>`;
+  const canEditCoords = (pid) => isAdmin() || (!!me?.personId && pid === me.personId);
+  const coordsBtn = (p, label) => canEditCoords(p.id) ? `<button class="btn quiet sm" type="button" data-act="coords" data-id="${p.id}">${label || (hasCoords(p) ? "Modifica" : "Aggiungi")}</button>` : "";
+  // What the office wrote about how a job is paid (someone else is paid, the client pays directly…).
+  const payNoteHtml = (j) => (isAdmin() && (j.payNote || "").trim() ? `<span class="jnote paynote"><b>Pagamenti:</b> ${esc(j.payNote.trim())}</span>` : "");
   const seesPay = (personId) => isAdmin() || (!!me?.personId && personId === me.personId);
   // Hours logged by staff wait for an admin; entries from before approvals existed count as approved.
   const approvalOf = (s) => s.approval || "approved";
@@ -794,6 +810,7 @@
       <dl class="kv">
         <dt>Ruolo</dt><dd>${roleLabel(p.role)}${p.speciality ? " · " + esc(p.speciality) : ""}</dd>
         <dt>Paga</dt><dd class="mono">${esc(termsText(personTerms(p)))}</dd>
+        <dt>Pagare a</dt><dd class="paycoords">${coordsHtml(p)}${canEditCoords(id) ? `<br>${coordsBtn(p)}` : ""}</dd>
         <dt>Posizione</dt><dd>${p.location ? `${esc(p.location)} <span class="muted">· ${ago(p.locationAt)}</span>` : `<span class="muted">Sconosciuta</span>`}</dd>
         ${p.phone ? `<dt>Telefono</dt><dd class="mono">${esc(p.phone)}</dd>` : ""}
       </dl>
@@ -981,6 +998,31 @@
       for (const [c, r] of related) await remove(c, r);
       await remove("people", state.people.find((p) => p.id === id));
       $("#d-person").close(); toast("Eliminato");
+    });
+  });
+
+  // Payment details
+  let coordsFor = null;
+  function openCoords(pid) {
+    const p = state.people.find((x) => x.id === pid);
+    if (!p || !canEditCoords(pid)) return;
+    coordsFor = pid;
+    $("#co-who").textContent = p.name;
+    $("#co-holder").value = p.payHolder || ""; $("#co-iban").value = ibanFmt(p.iban); $("#co-other").value = p.payOther || "";
+    showErr($("#co-err"), "");
+    openSheet("#d-coords"); $("#co-holder").focus();
+  }
+  $("#d-coords form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const err = $("#co-err"), p = state.people.find((x) => x.id === coordsFor);
+    if (!p) return $("#d-coords").close();
+    const iban = $("#co-iban").value.replace(/\s+/g, "").toUpperCase();
+    if (iban && !ibanOk(iban)) return showErr(err, "Questo IBAN non è valido: controlla lettere e cifre. Se non è un IBAN, scrivilo in «Altro».");
+    attempt(e.currentTarget, err, async () => {
+      await save("people", { ...p, payHolder: $("#co-holder").value.trim(), iban, payOther: $("#co-other").value.trim() });
+      $("#d-coords").close();
+      if ($("#d-pay").open) paintPayCoords();
+      toast("Coordinate di pagamento salvate");
     });
   });
 
@@ -1204,7 +1246,12 @@
     $("#yf-bal").textContent = `Compensi dovuti ${money(Math.max(0, b.wageDue))}${b.rec ? ` · ricevute ${money(b.rec)}` : ""} · da pagare ${money(b.owed)}`;
     $("#yf-amount").value = Math.max(0, b.wageDue).toFixed(2);
     $("#yf-rec-wrap").hidden = !open.length;
+    paintPayCoords();
     $("#yf-rec-lbl").textContent = (open.length === 1 ? `Rimborsa anche 1 ricevuta (${money(b.rec)}) con questo pagamento` : `Rimborsa anche ${open.length} ricevute (${money(b.rec)}) con questo pagamento`);
+  }
+  function paintPayCoords() {
+    const p = state.people.find((x) => x.id === $("#yf-person").value); if (!p) return;
+    $("#yf-coords").innerHTML = hasCoords(p) ? `<span class="eyebrow">Pagare a</span>${coordsHtml(p)} ${coordsBtn(p)}` : `<span class="muted">Coordinate di pagamento non indicate.</span> ${coordsBtn(p)}`;
   }
   let payJob = "";
   function payJobs() {
@@ -1217,6 +1264,8 @@
   }
   function payForJob() {
     const j = state.jobs.find((x) => x.id === $("#yf-job").value), pid = $("#yf-person").value;
+    const jn = $("#yf-jobnote"), pn = (j?.payNote || "").trim();
+    jn.hidden = !pn; jn.innerHTML = pn ? `<b>Note sui pagamenti del lavoro:</b> ${esc(pn)}` : "";
     if (!j) return payInfo();
     const c = crewPay(j).find((x) => x.pid === pid);
     // Never suggest more than the person is still owed overall: a payment not tied to a job may have covered it.
@@ -1500,6 +1549,7 @@ ${docCss()}
       case "add-person": return openPerson();
       case "edit-person": return openPerson(id);
       case "loc": return openLoc(id);
+      case "coords": return openCoords(id);
       case "add-shift": return openShift(id || (staffMe() ? myPerson().id : undefined));
       case "edit-shift": return openShift(null, id);
       case "add-receipt": return openReceipt(id || (staffMe() ? myPerson().id : undefined));
@@ -1642,6 +1692,10 @@ ${docCss()}
         <button type="button" data-act="add-receipt" data-id="${p.id}">${ICON.cam}<span><b>Aggiungi ricevuta</b><small>Fotografa una spesa</small></span></button>
         <button type="button" data-act="loc" data-id="${p.id}" class="${live ? "live" : ""}">${ICON.pin}<span><b>Posizione</b><small>${p.location ? `${esc(p.location)} · ${ago(p.locationAt)}` : "Di' dove sei"}</small></span></button>
       </div>
+      <section class="panel me-coords">
+        <div class="me-list-head"><h2>Coordinate di pagamento</h2>${coordsBtn(p, hasCoords(p) ? "Aggiorna" : "Aggiungi")}</div>
+        <p class="paycoords">${hasCoords(p) ? coordsHtml(p) : `<span class="muted">Indica dove ricevere i pagamenti: IBAN, PayPal, oppure a chi pagare al posto tuo.</span>`}</p>
+      </section>
       <div class="me-cols">
         <section class="panel me-list">
           <div class="me-list-head"><h2>Ore recenti</h2><button class="btn quiet sm" type="button" data-act="my-hours" data-id="${p.id}">Tutte le mie ore</button></div>
@@ -1819,6 +1873,7 @@ ${docCss()}
       "payment.delete": `ha eliminato un pagamento di ${M} a ${P}`,
       "person.add": `ha aggiunto ${P} alla squadra`,
       "person.edit": `ha aggiornato i dati di ${P}`,
+      "person.paycoords": self ? "ha aggiornato le proprie coordinate di pagamento" : `ha aggiornato le coordinate di pagamento di ${P}`,
       "person.rate": `ha impostato la tariffa di ${P} a <span class="mono">${money(i.rate)}</span> / h`,
       "person.checkin": i.location ? (self ? `ha segnalato la propria posizione: ${esc(i.location)}` : `ha segnalato ${X} a ${esc(i.location)}`) : `ha cancellato ${self ? "la propria posizione" : `la posizione di ${X}`}`,
       "person.delete": `ha rimosso ${P} dalla squadra`,
@@ -2071,7 +2126,7 @@ ${docCss()}
         ${j.client && j.title ? `<span class="jclient">${esc(j.client)}</span>` : ""}
         <span class="jtitle">${esc(jobName(j))}</span>
         ${meta ? `<span class="jmeta">${meta}</span>` : ""}
-        ${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}
+        ${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}${payNoteHtml(j)}
         <span class="jcrew">${crew.length ? crew.map((id) => `<span class="crew-chip">${esc(personName(id))}</span>`).join("") : `<span class="muted">Ancora nessuno prenotato</span>`}${unsyncedTag("jobs", j.id)}</span>
       </span>${bill}
     </button>`;
@@ -2206,7 +2261,7 @@ ${docCss()}
     $$("#ag-seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.ag === agUI.show)));
     const list = [...by.values()].filter((c) => agUI.show === "all" || c.due > 0.004 || c.miss).sort((a, b) => b.due - a.due || a.name.localeCompare(b.name, locale));
     const row = ({ j, mm, paid, done }) => `<div class="ag-job"><button class="cj" type="button" data-act="job-open" data-id="${j.id}">
-        <span class="cj-t"><span class="cj-d">${jobRange(j)}${done ? "" : " · non concluso"}</span>${esc(j.title || "Lavoro senza titolo")}</span>
+        <span class="cj-t"><span class="cj-d">${jobRange(j)}${done ? "" : " · non concluso"}</span>${esc(j.title || "Lavoro senza titolo")}${payNoteHtml(j)}</span>
         <span class="cj-r">${noAmount(j) ? "" : `<span class="cj-m">${billedLabel(j, mm)}</span>`}${clientPill(j)}</span></button>
       ${paid || j.archived ? "" : `<span class="ag-acts">${noAmount(j) ? `<button class="btn sm" type="button" data-act="job-edit" data-id="${j.id}">Inserisci importo</button>` : `${invOf(j) === "not invoiced" ? `<button class="btn quiet sm" type="button" data-act="job-inv" data-v="invoiced" data-id="${j.id}">Fatturato</button>` : ""}<button class="btn sm" type="button" data-act="job-inv" data-v="paid" data-id="${j.id}">Ha pagato</button>`}</span>`}</div>`;
     $("#ag-clients").innerHTML = list.length ? `<div class="clients">${list.map((c) => {
@@ -2323,6 +2378,7 @@ ${docCss()}
         <dt>Orario</dt><dd class="mono">${j.call ? esc(j.call) + (j.wrap ? "–" + esc(j.wrap) : "") : "—"}</dd>
         <dt>Posizione</dt><dd>${esc(j.location || "—")}</dd>
         ${j.notes ? `<dt>Note</dt><dd class="pre">${esc(j.notes)}</dd>` : ""}
+        ${a && (j.payNote || "").trim() ? `<dt>Pagamenti</dt><dd class="pre">${esc(j.payNote.trim())}</dd>` : ""}
       </dl>
       ${a ? `<div class="detail-figs jfigs">
         <div><span class="eyebrow">Fatturato al cliente</span><span class="v">${money(mm.billed)}</span><span class="sub">${j.billing === "hourly" ? `${hrs(mm.hours)} × ${money(j.clientRate)}` : "Compenso fisso"}</span></div>
@@ -2408,7 +2464,7 @@ ${docCss()}
     $("#jf-title").textContent = id ? "Modifica lavoro" : "Nuovo lavoro";
     $("#jf-client").value = j.client || ""; $("#jf-name").value = j.title || "";
     $("#jf-date").value = j.date || isoDay(); $("#jf-end").value = j.endDate || ""; $("#jf-call").value = j.call || ""; $("#jf-wrap").value = j.wrap || "";
-    $("#jf-loc").value = j.location || ""; $("#jf-notes").value = j.notes || "";
+    $("#jf-loc").value = j.location || ""; $("#jf-notes").value = j.notes || ""; $("#jf-paynote").value = j.payNote || "";
     $("#jf-billing").value = j.billing === "hourly" ? "hourly" : "flat";
     const amt = j.billing === "hourly" ? j.clientRate : j.fee;
     $("#jf-amount").value = amt ? amt : "";
@@ -2491,7 +2547,7 @@ ${docCss()}
       const billing = $("#jf-billing").value === "hourly" ? "hourly" : "flat";
       const rec = await save("jobs", {
         ...(prev || {}), client, title, date, endDate: end > date ? end : "", call: $("#jf-call").value, wrap: $("#jf-wrap").value, location: $("#jf-loc").value.trim(),
-        notes: $("#jf-notes").value.trim(), people: [...pickedPeople()], modelPay, billing,
+        notes: $("#jf-notes").value.trim(), payNote: $("#jf-paynote").value.trim(), people: [...pickedPeople()], modelPay, billing,
         fee: billing === "flat" ? round2(amt) : Number(prev?.fee) || 0, clientRate: billing === "hourly" ? round2(amt) : Number(prev?.clientRate) || 0,
         invoiceStatus: $("#jf-inv").value, clientPaidAt: $("#jf-inv").value === "paid" ? prev?.clientPaidAt || isoDay() : "",
         ...(!prev && jobFromRequest ? { requestId: jobFromRequest } : {}),
@@ -2521,6 +2577,7 @@ ${docCss()}
     feesJob = id;
     const pay = crewPay(j);
     $("#fe-job").textContent = `${jobLabel(j)} · ${jobRange(j)}`;
+    $("#fe-paynote").value = j.payNote || "";
     $("#fe-rows").innerHTML = feePeople(j).map((p) => {
       const c = pay.find((x) => x.pid === p), fee = jobFee(j, p);
       const note = c.manual ? `segnato come già pagato il ${fmtShort(c.manual)}` : c.paid ? `già pagati ${money(c.paid)}` : fee === null && c.earned ? `dalle ore: ${money(c.earned)}` : "";
@@ -2540,7 +2597,7 @@ ${docCss()}
       if (i.validity.badInput || (v !== "" && !(n >= 0))) return showErr(err, `Inserisci un importo valido per ${personName(i.dataset.pay)}, oppure lascia vuoto.`);
       if (v === "") delete modelPay[i.dataset.pay]; else modelPay[i.dataset.pay] = round2(n);
     }
-    attempt(e.currentTarget, err, async () => { await save("jobs", { ...j, modelPay }); $("#d-fees").close(); toast("Compensi aggiornati"); });
+    attempt(e.currentTarget, err, async () => { await save("jobs", { ...j, modelPay, payNote: $("#fe-paynote").value.trim() }); $("#d-fees").close(); toast("Compensi aggiornati"); });
   });
 
   // ---------- Lavori (admins): one row per job and where its money is ----------
@@ -2581,7 +2638,7 @@ ${docCss()}
       const act = j.archived ? "" : s.key === "pending" ? (noAmount(j) ? `<button class="btn sm" type="button" data-act="job-edit" data-id="${j.id}">Inserisci importo</button>` : `<button class="btn sm" type="button" data-act="job-inv" data-v="paid" data-id="${j.id}">Ha pagato</button>`)
         : s.key === "topay" ? `<button class="btn sm primary" type="button" ${s.owed.length === 1 ? `data-act="job-pay" data-person="${s.owed[0].pid}"` : `data-act="job-open"`} data-id="${j.id}">Paga${s.owed.length > 1 ? ` (${s.owed.length})` : ""}</button>` : "";
       return `<tr>
-        <td class="lv-job"><button class="comp-name" type="button" data-act="job-open" data-id="${j.id}">${esc(j.title || jobName(j))}</button><span class="sub">${jobRange(j)}${j.archived ? " · archiviato" : ""} ${unsyncedTag("jobs", j.id)}</span>${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}</td>
+        <td class="lv-job"><button class="comp-name" type="button" data-act="job-open" data-id="${j.id}">${esc(j.title || jobName(j))}</button><span class="sub">${jobRange(j)}${j.archived ? " · archiviato" : ""} ${unsyncedTag("jobs", j.id)}</span>${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}${payNoteHtml(j)}</td>
         <td data-l="Cliente">${esc(j.client || "—")}</td>
         <td data-l="Persone">${crew.length ? crew.map((c) => esc(personName(c.pid))).join(", ") : `<span class="muted">Nessuno</span>`}</td>
         <td class="n" data-l="Cliente → noi">${noAmount(j) ? `<span class="muted">—</span>` : billedLabel(j, mm)}</td>
@@ -2706,8 +2763,8 @@ ${docCss()}
   // hours they logged (worked) and locations they reported (check-ins, fetched from the
   // server's history; the latest one is also on the person). Staff see only themselves.
   // "Mostra note": job notes on the calendar and in Lavori. Remembered on this device.
-  let showNotes = false;
-  try { showNotes = localStorage.getItem("tc-show-notes") === "1"; } catch { /* private mode */ }
+  let showNotes = true;
+  try { showNotes = localStorage.getItem("tc-show-notes") !== "0"; } catch { /* private mode */ }
   const jobNotes = (j) => (showNotes && j && (j.notes || "").trim()) || "";
   function syncNotesToggles() { for (const c of $$(".notes-on")) c.checked = showNotes; }
   for (const c of $$(".notes-on")) c.addEventListener("change", (e) => {
@@ -3239,7 +3296,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=10"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=11"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

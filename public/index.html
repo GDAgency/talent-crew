@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Lumia">
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=10">
-<script src="app.js?v=10" defer></script>
+<link rel="stylesheet" href="styles.css?v=11">
+<script src="app.js?v=11" defer></script>
 </head>
 <body>
 
@@ -418,7 +418,9 @@
     <div class="sheet-body">
       <div class="field"><label for="yf-person">Pagato a</label><select id="yf-person"></select></div>
       <div class="calc" id="yf-bal"></div>
+      <div class="paycoords" id="yf-coords"></div>
       <div class="field" id="yf-job-wrap" hidden><label for="yf-job">Per il lavoro</label><select id="yf-job"></select><span class="hint">Così il lavoro risulta pagato per questa persona.</span></div>
+      <p class="jnote paynote" id="yf-jobnote" hidden></p>
       <div class="grid2">
         <div class="field"><label for="yf-amount">Compensi pagati</label><input id="yf-amount" class="money-in" type="number" min="0" step="0.01" inputmode="decimal"></div>
         <div class="field"><label for="yf-date">Data</label><input id="yf-date" type="date" required></div>
@@ -520,7 +522,8 @@
       <div class="field"><label for="jf-loc">Posizione</label><input id="jf-loc" placeholder="Piazza Duomo 20, Milano" autocomplete="off"></div>
       <div class="field"><span class="lbl">Prenotati</span><div class="pick" id="jf-people"></div>
         <div class="pick-add"><input id="jf-new" aria-label="Nome e cognome del nuovo modello" placeholder="Nuovo modello: nome e cognome" autocomplete="off" enterkeyhint="done"><button class="btn" type="button" id="jf-new-add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Aggiungi modello</button></div></div>
-      <fieldset class="terms" id="jf-pay-wrap"><legend>Compenso dei modelli per questo lavoro</legend><div class="payrows" id="jf-pay"></div><p class="hint" id="jf-pay-hint"></p></fieldset>
+      <fieldset class="terms" id="jf-pay-wrap"><legend>Compenso dei modelli per questo lavoro</legend><div class="payrows" id="jf-pay"></div><p class="hint" id="jf-pay-hint"></p>
+        <div class="field"><label for="jf-paynote">Note sui pagamenti</label><textarea id="jf-paynote" rows="2" placeholder="Es.: il compenso di Giulia va alla sua agenzia; il cliente paga i modelli direttamente"></textarea><span class="hint">Solo per l'ufficio. Compare in Lavori, nel lavoro e quando registri un pagamento.</span></div></fieldset>
       <fieldset class="terms" id="jf-more"><legend>Quanto paga il cliente all'agenzia</legend>
       <div class="grid2">
         <div class="field"><label for="jf-billing">Il cliente paga</label><select id="jf-billing"><option value="flat">Un compenso fisso</option><option value="hourly">Per ora lavorata</option></select></div>
@@ -539,6 +542,21 @@
   </form>
 </dialog>
 
+<dialog id="d-coords">
+  <form class="sheet-form" novalidate>
+    <div class="sheet-head"><h3>Coordinate di pagamento</h3><button class="x" type="button" data-close aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <p class="hint" id="co-who"></p>
+      <div class="field"><label for="co-holder">Intestatario del conto</label><input id="co-holder" placeholder="Nome e cognome, o la ditta" autocomplete="off"></div>
+      <div class="field"><label for="co-iban">IBAN</label><input id="co-iban" class="mono" placeholder="IT60 X054 2811 1010 0000 0123 456" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+      <div class="field"><label for="co-other">Altro</label><textarea id="co-other" rows="3" placeholder="PayPal, Satispay, oppure a chi pagare al posto mio (agenzia madre, società…)"></textarea></div>
+      <p class="hint">Le vedono solo l'ufficio e la persona stessa.</p>
+      <div class="err" id="co-err" hidden></div>
+      <div class="sheet-foot"><button class="btn" type="button" data-close>Annulla</button><button class="btn primary" type="submit">Salva coordinate</button></div>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="d-fees">
   <form class="sheet-form" novalidate>
     <div class="sheet-head"><h3>Compensi dei modelli</h3><button class="x" type="button" data-close aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
@@ -546,6 +564,7 @@
       <p class="hint" id="fe-job"></p>
       <div class="payrows" id="fe-rows"></div>
       <p class="hint">Quanto l'agenzia paga a ciascuno per tutto il lavoro. Vuoto: da decidere.</p>
+      <div class="field"><label for="fe-paynote">Note sui pagamenti</label><textarea id="fe-paynote" rows="2" placeholder="Es.: il compenso di Giulia va alla sua agenzia; il cliente paga i modelli direttamente"></textarea></div>
       <div class="err" id="fe-err" hidden></div>
       <div class="sheet-foot"><button class="btn" type="button" data-close>Annulla</button><button class="btn primary" type="submit">Salva compensi</button></div>
     </div>

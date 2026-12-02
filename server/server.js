@@ -304,12 +304,14 @@ function forceShiftTerms(prev, data) {
 // ---------- Sync ----------
 // Jobs (bookings) are admin-only to write: applyChange's staff branch denies any
 // collection it doesn't list. Staff can read jobs, but not the client billing on them.
-const JOB_MONEY_FIELDS = ["billing", "fee", "clientRate", "invoiceStatus", "clientPaidAt", "crewPaid", "crewInvoice", "archived", "archivedAt"];
+const JOB_MONEY_FIELDS = ["billing", "fee", "clientRate", "invoiceStatus", "clientPaidAt", "crewPaid", "crewInvoice", "archived", "archivedAt", "payNote"];
 // Staff see only their own money. A login linked to a person on the board gets that
 // person's rates, hours, receipts and payments, plus any hours or receipts the login
 // entered itself. Everyone else on the board comes through as name, role and location,
 // and other people's money records arrive as deletions so they vanish from devices.
-const PERSON_MONEY_FIELDS = PAY_KEYS;
+// Where to send someone's money: they can change their own, the office anyone's; nobody else sees it.
+const PAY_COORDS = { payHolder: 120, iban: 40, payOther: 500 };
+const PERSON_MONEY_FIELDS = [...PAY_KEYS, ...Object.keys(PAY_COORDS)];
 const ownsPerson = (user, personId) => !!user.person_id && personId === user.person_id;
 function visibleTo(user, c, data) {
   if (user.role === "admin" || !data) return true;
@@ -338,7 +340,7 @@ function redactFor(user, c, data) {
 }
 
 // Applies one client change. Last writer wins by updatedAt. Staff accounts may
-// log hours, add receipts and update anyone's location; everything that moves
+// log hours, add receipts, update anyone's location and their own payment details; everything that moves
 // money (people, rates, payments, reimbursements, settings) is admin-only.
 function applyChange(user, ch) {
   if (!ch || !COLLECTIONS.has(ch.c) || !ID_RE.test(String(ch.id)) || !ch.data || typeof ch.data !== "object" || Array.isArray(ch.data)) {
@@ -355,7 +357,9 @@ function applyChange(user, ch) {
   if (!admin) {
     if (ch.c === "people") {
       if (!prev || prev.deleted) return { result: "denied", existing };
-      data = { ...prev, location: str(data.location, 200), locationAt: Number(data.locationAt) || Date.now() };
+      const own = ownsPerson(user, ch.id), next = { ...prev, location: str(data.location, 200), locationAt: Number(data.locationAt) || Date.now() };
+      if (own) for (const [k, max] of Object.entries(PAY_COORDS)) if (k in data) next[k] = str(data[k], max).trim();
+      data = next;
     } else if (ch.c === "shifts" || ch.c === "receipts") {
       if (prev && prev.by !== user.id) return { result: "denied", existing };
       if (ch.c === "receipts") {
@@ -457,6 +461,7 @@ function auditChange(user, c, id, prev, data) {
     if (add) verb = "person.add";
     else if (del) verb = "person.delete";
     else if (num(prev.rate) !== num(data.rate)) { verb = "person.rate"; info = { rate: num(data.rate) }; }
+    else if (Object.keys(PAY_COORDS).some((k) => (prev[k] || "") !== (data[k] || ""))) verb = "person.paycoords"; // never the details themselves
     else if (sameBut(prev, data)) { verb = "person.checkin"; info = { location: str(data.location, 120) }; }
     else verb = "person.edit";
   } else if (c === "settings") {

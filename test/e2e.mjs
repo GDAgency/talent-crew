@@ -490,8 +490,7 @@ await step("job notes on the calendar and in Lavori", async () => {
   await a.fill("#jf-notes", NOTE); await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden);
   if (await a.isVisible("#d-job")) await a.keyboard.press("Escape");
   await a.waitForTimeout(300);
-  ok("notes stay hidden until asked for", (await a.locator(".jcard .jnote").count()) === 0);
-  await a.check('[data-view="calendar"] .notes-on'); await a.waitForTimeout(300);
+  ok("notes switch is on by default", await a.isChecked('[data-view="calendar"] .notes-on'));
   ok("job board shows the notes", (await a.textContent('.jcard:has-text("Campagna inverno") .jnote')).includes("tacchi neri"));
   await a.click('#cal-seg [data-cv="week"]'); await a.waitForTimeout(400);
   ok("calendar block shows the notes", (await a.locator('.ev:has-text("Campagna inverno") .ev-notes').first().textContent()).includes("tacchi neri"));
@@ -505,6 +504,52 @@ await step("job notes on the calendar and in Lavori", async () => {
   ok("switch off hides them again", (await a.locator("#lv .jnote").count()) === 0);
   await a.check('[data-view="jobs"] .notes-on');
   const vp = a.viewportSize(); await a.setViewportSize({ width: 375, height: 760 }); await a.goto(ADMIN + "/#calendar"); await a.waitForTimeout(500); await a.click('#cal-seg [data-cv="day"]'); await a.waitForTimeout(400); await a.screenshot({ path: OUT + "/20c-calendar-notes-phone.png" }); await a.locator('.ev:has-text("Campagna inverno")').first().scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/20d-calendar-notes-phone-block.png" }); await a.setViewportSize(vp);
+});
+
+await step("payment details and payment notes", async () => {
+  const IBAN = "IT60X0542811101000000123456";
+  const recs = (pg) => pg.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);
+  // The model fills in her own, from her page.
+  await s.goto(TEAM + "/#me"); await s.waitForSelector('[data-view="me"]:not([hidden])'); await s.waitForTimeout(800);
+  await s.click('.me-coords [data-act="coords"]'); await s.waitForSelector("#d-coords[open]");
+  await s.fill("#co-holder", "Martina Rossi"); await s.fill("#co-iban", "IT60 X054 2811 1010 0000 0123 457"); await s.click('#d-coords [type="submit"]');
+  ok("a mistyped IBAN is caught", (await s.textContent("#co-err")).includes("IBAN non è valido"));
+  await s.fill("#co-iban", "it60 x054 2811 1010 0000 0123 456"); await s.fill("#co-other", "PayPal martina@example.test");
+  await s.click('#d-coords [type="submit"]'); await s.waitForSelector("#d-coords", hidden); await synced(s); await s.waitForTimeout(500);
+  ok("model sees her details on her page", (await s.textContent(".me-coords")).includes("IT60 X054 2811 1010 0000 0123 456"));
+  await s.screenshot({ path: OUT + "/21-mypage-coords.png" });
+  const mid = ids["Martina Rossi"], lid = ids["Luca Bianchi"];
+  ok("server keeps her details", (await recs(a)).find((r) => r.id === mid)?.data.iban === IBAN);
+  // She can't change anyone else's.
+  const luca = (await recs(s)).find((r) => r.id === lid);
+  await s.evaluate(async (r) => { await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: JSON.stringify({ since: 1e15, changes: [{ c: "people", id: r.id, data: { ...r.data, iban: "XX00HACK", payOther: "pay me", updatedAt: Date.now() } }] }) }); }, luca);
+  ok("a model can't set someone else's payment details", !(await recs(a)).find((r) => r.id === lid)?.data.payOther);
+  // The office sets Luca's; Martina never receives them.
+  await a.goto(ADMIN + "/#team"); await a.waitForSelector('[data-view="team"]:not([hidden])'); await a.waitForTimeout(500);
+  await a.evaluate((id) => document.querySelector(`[data-act="detail"][data-id="${id}"]`).click(), lid); await a.waitForSelector("#d-detail[open]");
+  await a.click('#dt-body [data-act="coords"]'); await a.waitForSelector("#d-coords[open]");
+  await a.fill("#co-other", "Pagare a Studio Luci Srl"); await a.click('#d-coords [type="submit"]'); await a.waitForSelector("#d-coords", hidden);
+  ok("office edits anyone's details from their card", (await a.textContent("#dt-body")).includes("Studio Luci Srl"));
+  await a.keyboard.press("Escape"); await synced(a);
+  await s.reload(); await s.waitForSelector("#app:not([hidden])"); await synced(s); await s.waitForTimeout(500);
+  const lr = (await recs(s)).find((r) => r.id === lid);
+  ok("colleagues never get someone's payment details", lr && !("payOther" in lr.data) && !("iban" in lr.data), lr?.data);
+  // Payment note on a job, from the quick pay editor; shown when paying.
+  await a.goto(ADMIN + "/#jobs"); await a.waitForSelector('[data-view="jobs"]:not([hidden])'); await a.waitForTimeout(400);
+  await a.click('#lv tr:has-text("Futuro QA") [data-act="job-fees"]'); await a.waitForSelector("#d-fees[open]");
+  await a.fill("#fe-paynote", "Il cliente paga Martina direttamente"); await a.click('#d-fees [type="submit"]'); await a.waitForSelector("#d-fees", hidden); await a.waitForTimeout(300);
+  ok("payment note shows in Lavori, without the switch", (await a.textContent('#lv tr:has-text("Futuro QA") .paynote')).includes("direttamente"));
+  await a.screenshot({ path: OUT + "/21b-lavori-paynote.png" });
+  await a.goto(ADMIN + "/#payments"); await a.waitForSelector('[data-view="payments"]:not([hidden])'); await a.waitForTimeout(300);
+  const jf = (await recs(a)).find((r) => r.c === "jobs" && r.data.title === "Futuro QA");
+  await a.evaluate(([pid, jid]) => { const b = document.createElement("button"); b.dataset.act = "job-pay"; b.dataset.id = jid; b.dataset.person = pid; document.body.append(b); b.click(); b.remove(); }, [mid, jf.id]);
+  await a.waitForSelector("#d-pay[open]"); await a.waitForTimeout(300);
+  ok("paying shows where to send it and the job's payment note", (await a.textContent("#yf-coords")).includes("IT60 X054") && (await a.textContent("#yf-jobnote")).includes("direttamente"), [await a.textContent("#yf-coords"), await a.textContent("#yf-jobnote")]);
+  await a.screenshot({ path: OUT + "/21c-pay-coords.png" });
+  await a.keyboard.press("Escape"); await synced(a);
+  await s.reload(); await s.waitForSelector("#app:not([hidden])"); await synced(s);
+  const sj = (await recs(s)).find((r) => r.id === jf.id);
+  ok("staff never get the payment note", sj && !("payNote" in sj.data), sj?.data);
 });
 
 console.log("errors:", errors.length ? errors : "none");

@@ -27,6 +27,8 @@ docker compose up -d --build
 - **People who work with the agency** wait for the office: until an administrator approves them in Impostazioni → Accessi della squadra, they see nothing. Approving adds them to Persone and links their login.
 - **Customers** can ask for people straight away (what for, when, where, how many models and technicians). Requests arrive in Calendario → Lavori → Richieste; "Crea lavoro" turns one into a job, and the customer then sees who is sent, when and where, and whether the job is paid.
 - A customer sees jobs created from their own requests. To also show them the other jobs under a client name, an administrator confirms which client the account belongs to (Accessi della squadra). Customers never see rates, hours or the rest of the ledger.
+- Everyone on the team can enter their own payment details (account holder, IBAN, other: PayPal, or who to pay instead) on their page; the office can edit anyone's from their card and sees them when recording a payment. Colleagues never receive them.
+- Each job has "Note sui pagamenti" for the office only (someone else is paid instead of the model, the client pays the models directly…), shown in Lavori, on the job and when paying.
 - The office marks a customer's payment on the job ("Il cliente ci ha pagato?" → Ha pagato).
 
 ## Android and iPhone apps

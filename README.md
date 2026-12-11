@@ -29,7 +29,8 @@ docker compose up -d --build
 - A customer sees jobs created from their own requests. To also show them the other jobs under a client name, an administrator confirms which client the account belongs to (Accessi della squadra). Customers never see rates, hours or the rest of the ledger.
 - Everyone on the team can enter their own payment details (account holder, IBAN, other: PayPal, or who to pay instead) on their page; the office can edit anyone's from their card and sees them when recording a payment. Colleagues never receive them.
 - Each job has "Note sui pagamenti" for the office only (someone else is paid instead of the model, the client pays the models directly…), shown in Lavori, on the job and when paying.
-- The office marks a customer's payment on the job ("Il cliente ci ha pagato?" → Ha pagato).
+- **Weekly email**: in Impostazioni → Promemoria settimanale via email the office picks the addresses, day and hour; the server then emails which clients still owe for finished jobs, which jobs have no client amount, and what was paid in the last 7 days. Needs the `SMTP_*` settings; "Invia una prova adesso" sends one straight away.
+- The office marks a customer's payment with "Ha pagato" (on the job, in Lavori or in Agenzia): date, how (bank transfer, cash…) and a note. A client who pays several finished jobs at once gets "Ha pagato tutto" on their card in Agenzia. How a client paid is never sent to staff.
 
 ## Android and iPhone apps
 
@@ -94,6 +95,9 @@ Settings (all optional):
 | `ADMIN_HOSTS` | – | Office site host name(s), comma-separated. Only admin accounts can sign in there. |
 | `CLIENT_HOSTS` | – | Team site host name(s). Only staff accounts can sign in there. With neither set, any address serves everyone. |
 | `SETUP_CODE` | – | One-time code required to create the first admin account. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | –, `465` | Mail account for the weekly email to the office. 465 = TLS, 587 = STARTTLS. |
+| `MAIL_FROM` | `SMTP_USER` | Sender, e.g. `Lumia <ufficio@example.com>`. |
+| `REMINDER_TZ` | `Europe/Rome` | Time zone for the day and hour of the weekly email. |
 
 The server also writes a copy of the database to `data/backups/` once a day and keeps the last 14.
 

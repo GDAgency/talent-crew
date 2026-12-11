@@ -25,6 +25,34 @@ const ok = (name, cond, got) => { results.push([cond ? "PASS" : "FAIL", name]); 
 const errors = [];
 const b = await chromium.launch({ executablePath: exe });
 const hidden = { state: "hidden" };
+// "Ha pagato" opens a dialog (date, method, note): accept it as it comes.
+const confirmPaid = async (pg = a) => { await pg.waitForSelector("#d-kpaid[open]"); await pg.click('#d-kpaid [type="submit"]'); await pg.waitForSelector("#d-kpaid", hidden); };
+// A stand-in mail server for the weekly email (SMTP_TEST_PORT; the app server gets SMTP_HOST=127.0.0.1 and this port).
+const mails = [];
+if (process.env.SMTP_TEST_PORT) {
+  const net = await import("node:net");
+  net.createServer((c) => {
+    let buf = "", data = null, msg = { to: [], auth: "" };
+    c.write("220 qa-smtp ready\r\n");
+    c.on("data", (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf("\r\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (data !== null) { if (line === ".") { msg.raw = data.join("\r\n"); mails.push(msg); msg = { to: [], auth: "" }; data = null; c.write("250 queued\r\n"); } else data.push(line); continue; }
+        const v = line.slice(0, 4).toUpperCase();
+        if (v === "EHLO") c.write("250-qa-smtp\r\n250 AUTH PLAIN LOGIN\r\n");
+        else if (v === "AUTH") { msg.auth = Buffer.from(line.split(" ")[2] || "", "base64").toString(); c.write("235 ok\r\n"); }
+        else if (v === "MAIL") { msg.from = line; c.write("250 ok\r\n"); }
+        else if (v === "RCPT") { msg.to.push(/<(.*)>/.exec(line)[1]); c.write("250 ok\r\n"); }
+        else if (v === "DATA") { data = []; c.write("354 go\r\n"); }
+        else if (v === "QUIT") { c.write("221 bye\r\n"); c.end(); }
+        else c.write("250 ok\r\n");
+      }
+    });
+  }).listen(Number(process.env.SMTP_TEST_PORT), "127.0.0.1").unref();
+}
+const mailText = (m) => [...m.raw.matchAll(/Content-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+\/=\r\n]+?)\r\n--/g)].map((x) => Buffer.from(x[1].replace(/\s/g, ""), "base64").toString("utf8")).join("\n");
 const watch = (p, who) => {
   p.on("pageerror", (e) => errors.push(`${who}: ${e.message}`));
   p.on("console", (m) => { if (m.type() === "error" && !/401|403|ERR_INTERNET_DISCONNECTED/.test(m.text())) errors.push(`${who}: ${m.text()}`); });
@@ -200,7 +228,7 @@ await step("agency", async () => {
   await a.selectOption("#ag-period", "12m"); l = await leg(); ok("back to 12 months", (await lines())[0] === 12 && l[0] === "1500,00", l);
   await a.locator("#ag-plot svg").scrollIntoViewIfNeeded(); await a.hover("#ag-plot svg"); ok("pointing at the graph shows its numbers", await a.isVisible("#ag-tip") && (await a.textContent("#ag-tip")).includes("Pagato alla squadra"));
   await a.screenshot({ path: OUT + "/06b-agency.png", fullPage: true });
-  await a.click(`${job} [data-act="job-inv"][data-v="paid"]`); await a.waitForTimeout(500); l = await leg();
+  await a.click(`${job} [data-act="job-inv"][data-v="paid"]`); await confirmPaid(); await a.waitForTimeout(500); l = await leg();
   ok("client paid: nothing left to collect, profit unchanged", (await a.textContent(".ag-legend small")).replace(/[^0-9,]/g, "") === "0,00" && l[0] === "1500,00" && l[2] === "372,10", l);
   await a.click('#ag-seg [data-ag="all"]'); ok("Tutti lists the paid client job", (await a.textContent("#ag-clients")).includes("Editoriale QA"));
   await a.setViewportSize({ width: 390, height: 844 }); await a.waitForTimeout(400);
@@ -229,7 +257,7 @@ await step("lavori", async () => {
   await go("agency");
   const card = '.client:has-text("Primo QA")', cards = await a.locator(card).count(), txt = await a.textContent(card);
   ok("one customer, two outstanding payments, added up", cards === 1 && txt.includes("2 pagamenti in sospeso") && txt.includes("Secondo QA") && num(await a.textContent(`${card} .figs .v`)) === "1600,00", txt);
-  await go("jobs"); await a.click(`${row("Primo QA")} [data-act="job-inv"]`); await a.waitForTimeout(400);
+  await go("jobs"); await a.click(`${row("Primo QA")} [data-act="job-inv"]`); await confirmPaid(); await a.waitForTimeout(400);
   ok("status 2: received from the customer, pay still to enter", (await pill("Primo QA")) === "Ricevuto dal cliente" && (await a.textContent(row("Primo QA"))).includes("1 compenso da inserire"));
   ok("the customer's other payment is still outstanding", (await pill("Secondo QA")) === "In attesa del cliente");
   await go("agency"); const t2 = await a.textContent('.client:has-text("Secondo QA")');
@@ -374,7 +402,7 @@ await step("settling", async () => {
   await a.click('#d-pay [type="submit"]'); await a.waitForSelector("#d-pay", hidden); await a.waitForTimeout(800);
   ok("after paying, Luca is paid for this job", (await a.textContent(row)).includes("Pagato") && (await a.locator(`${row} [data-act="job-pay"]`).count()) === 0, await a.textContent(row));
   ok("crew paid but client not: still can't archive", (await a.locator('[data-act="job-archive"]').count()) === 0 && (await a.textContent(".settle-foot")).includes("cliente"));
-  await a.click('.settle [data-act="job-inv"][data-v="paid"]'); await a.waitForTimeout(600);
+  await a.click('.settle [data-act="job-inv"][data-v="paid"]'); await confirmPaid(); await a.waitForTimeout(600);
   ok("client paid + crew paid: settled", (await a.textContent(".settle-foot")).includes("Tutto saldato"));
   await a.screenshot({ path: OUT + "/14-job-settled.png" });
   await a.click('[data-act="job-archive"]'); await a.waitForSelector("#d-job", hidden); await a.waitForTimeout(600);
@@ -444,7 +472,7 @@ await step("sign-up and customers", async () => {
   ok("customer gets no rates or hours", !(await cp.evaluate(async () => JSON.stringify(await (await fetch("api/client/overview")).json()))).match(/"rate"|dayRate|"hours"|crewPaid|clientRate|modelPay/));
 
   await a.click('#job-seg [data-jv="list"]'); await a.waitForTimeout(300); await a.click('.jcard:has-text("Shooting primavera")'); await a.waitForSelector("#d-job[open]");
-  await a.click('.settle [data-act="job-inv"][data-v="paid"]'); await a.waitForTimeout(500); await a.keyboard.press("Escape"); await synced(a);
+  await a.click('.settle [data-act="job-inv"][data-v="paid"]'); await confirmPaid(); await a.waitForTimeout(500); await a.keyboard.press("Escape"); await synced(a);
   await again(cp);
   ok("office marks the customer's payment: customer sees paid", (await main(cp)).includes("Pagato"));
 
@@ -572,6 +600,66 @@ await step("payment details in the person form", async () => {
   await a.fill("#pf-iban", ""); await a.fill("#pf-other", "Pagare all'agenzia Nova"); await a.click('#d-person [type="submit"]'); await a.waitForSelector("#d-person", hidden); await synced(a); await a.waitForTimeout(400);
   e = (await recs()).find((r) => r.id === e.id);
   ok("edited details are saved", e.data.iban === "" && e.data.payOther === "Pagare all'agenzia Nova", e.data);
+});
+
+await step("client payments and the weekly email", async () => {
+  const post = (pg, changes) => pg.evaluate(async (ch) => (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: JSON.stringify({ since: 1e15, changes: ch }) })).json(), changes);
+  const recs = (pg) => pg.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);
+  const day = (off) => { const d = new Date(); d.setDate(d.getDate() + off); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const now = Date.now();
+  await post(a, [
+    { c: "jobs", id: "qa-sb-1", data: { id: "qa-sb-1", client: "Studio Bianco", title: "Catalogo estate", date: day(-20), people: [], billing: "flat", fee: 400, invoiceStatus: "invoiced", updatedAt: now } },
+    { c: "jobs", id: "qa-sb-2", data: { id: "qa-sb-2", client: "Studio Bianco", title: "Sfilata autunno", date: day(-9), people: [], billing: "flat", fee: 600, invoiceStatus: "not invoiced", updatedAt: now } },
+    { c: "jobs", id: "qa-ro-1", data: { id: "qa-ro-1", client: "Rossi Moda", title: "Lookbook gennaio", date: day(-12), people: [], billing: "flat", fee: 750, invoiceStatus: "invoiced", updatedAt: now } },
+  ]);
+  await a.goto(ADMIN + "/#agency"); await a.reload(); await a.waitForSelector('[data-view="agency"]:not([hidden])'); await synced(a); await a.waitForTimeout(600);
+  const card = '.client:has(h3:text-is("Studio Bianco"))';
+  ok("a client owing several jobs gets one button for all", (await a.textContent(`${card} [data-act="client-paid-all"]`)).includes("(2)"));
+  await a.locator(card).scrollIntoViewIfNeeded(); await a.locator(card).screenshot({ path: OUT + "/23a-client-card.png" });
+  await a.click(`${card} [data-act="client-paid-all"]`); await a.waitForSelector("#d-kpaid[open]");
+  ok("the dialog lists both jobs, ticked, with the total", (await a.locator("#kp-jobs input:checked").count()) === 2 && (await a.textContent("#kp-total")).replace(/\s/g, "").includes("1000,00"), await a.textContent("#kp-total"));
+  await a.fill("#kp-date", day(3)); await a.click('#d-kpaid [type="submit"]');
+  ok("a payment date in the future is refused", (await a.textContent("#kp-err")).includes("futuro"));
+  await a.fill("#kp-date", day(-1)); await a.selectOption("#kp-method", "Cash"); await a.fill("#kp-note", "Rif. 4471");
+  await a.screenshot({ path: OUT + "/23-client-paid.png" });
+  await a.click('#d-kpaid [type="submit"]'); await a.waitForSelector("#d-kpaid", hidden); await synced(a); await a.waitForTimeout(400);
+  const sb = (await recs(a)).filter((r) => r.id.startsWith("qa-sb-"));
+  ok("both jobs are paid, with date, method and note", sb.length === 2 && sb.every((r) => r.data.invoiceStatus === "paid" && r.data.clientPaidAt === day(-1) && r.data.clientPayMethod === "Cash" && r.data.clientPayNote === "Rif. 4471"), sb.map((r) => r.data));
+  await a.evaluate(() => { const b = document.createElement("button"); b.dataset.act = "job-open"; b.dataset.id = "qa-sb-1"; document.body.append(b); b.click(); b.remove(); }); await a.waitForSelector("#d-job[open]");
+  ok("the job says how it was paid", (await a.textContent(".settle")).includes("contanti · Rif. 4471"), await a.textContent(".settle-h p"));
+  await a.keyboard.press("Escape");
+  await s.reload(); await s.waitForSelector("#app:not([hidden])"); await synced(s);
+  const sj = (await recs(s)).find((r) => r.id === "qa-sb-1");
+  ok("staff never get how a client paid", sj && !("clientPayMethod" in sj.data) && !("clientPayNote" in sj.data), sj?.data);
+
+  // Weekly email: set it up in Impostazioni, send a test, then let the schedule send it.
+  await a.goto(ADMIN + "/#settings"); await a.waitForSelector("#rem-panel #rem-to"); await a.waitForTimeout(300);
+  ok("settings show the mail account the server sends from", (await a.textContent("#rem-panel")).includes("ufficio@example.test"));
+  await a.check("#rem-on"); await a.fill("#rem-to", "ufficio@example.test, non-una-email"); await a.click("#rem-save"); await a.waitForTimeout(400);
+  ok("a wrong address is refused", (await a.textContent("#rem-err")).includes("non-una-email"));
+  await a.fill("#rem-to", "Ufficio@Example.test, socio@example.test"); await a.selectOption("#rem-day", "1"); await a.selectOption("#rem-hour", "9");
+  await a.click("#rem-save"); await a.waitForTimeout(500);
+  await a.reload(); await a.waitForSelector("#rem-panel #rem-to"); await a.waitForTimeout(600);
+  ok("the settings are kept", (await a.inputValue("#rem-to")) === "ufficio@example.test, socio@example.test" && await a.isChecked("#rem-on") && (await a.inputValue("#rem-day")) === "1" && (await a.inputValue("#rem-hour")) === "9");
+  await a.locator("#rem-panel").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/23b-reminder-settings.png" });
+  const n0 = mails.length;
+  await a.click("#rem-test"); await a.waitForFunction((n) => !document.querySelector("#rem-test").disabled && document.querySelector("#rem-test").textContent.includes("prova"), n0); await a.waitForTimeout(300);
+  const m = mails[n0], body = m ? mailText(m) : "";
+  ok("test email goes to both addresses, signed in to the mail account", !!m && m.to.join(",") === "ufficio@example.test,socio@example.test" && m.auth === "\0qa\0qa-pass", m && { to: m.to, auth: m.auth });
+  ok("it lists who still owes and who paid this week", body.includes("Rossi Moda") && body.includes("Lookbook gennaio") && body.includes("Pagati negli ultimi 7 giorni") && body.includes("Catalogo estate") && /750,00/.test(body), body.slice(0, 400));
+  ok("subject says how much is to collect", /Subject: =\?UTF-8\?B\?/.test(m?.raw || "") || /Subject: Lumia/.test(m?.raw || ""), (m?.raw || "").split("\r\n").find((l) => l.startsWith("Subject")));
+  fs.writeFileSync(OUT + "/23c-weekly-email.html", (body.match(/<!doctype html>[\s\S]*<\/html>/) || [""])[0]);
+  // The schedule: today, from midnight on → it goes once, not again.
+  const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Rome", weekday: "short" }).format(new Date())) + 1;
+  await a.selectOption("#rem-day", String(wd)); await a.selectOption("#rem-hour", "0"); await a.click("#rem-save"); await a.waitForTimeout(300);
+  const n1 = mails.length;
+  for (let i = 0; i < 20 && mails.length === n1; i++) await a.waitForTimeout(500);
+  await a.waitForTimeout(5000);
+  ok("the weekly email goes out on its day, once", mails.length === n1 + 1, mails.length - n1);
+  await a.reload(); await a.waitForSelector("#rem-panel #rem-to"); await a.waitForTimeout(500);
+  ok("settings show when it was last sent", (await a.textContent("#rem-last")).includes("Ultimo invio"), await a.textContent("#rem-last"));
+  const r403 = await s.evaluate(async () => (await fetch("api/reminders")).status);
+  ok("staff can't see or change the email settings", r403 === 403, r403);
 });
 
 console.log("errors:", errors.length ? errors : "none");

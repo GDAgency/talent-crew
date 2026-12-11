@@ -692,6 +692,88 @@
     catch (e) { accountsErr = e.status ? e.msg : "Connettiti a internet per gestire gli accessi."; }
     render();
   }
+  // Weekly email to the office: who paid and who didn't (sent by the server).
+  let remState = null, remErr = "";
+  const remEl = document.createElement("section");
+  remEl.className = "panel wide"; remEl.id = "rem-panel";
+  const WEEKDAYS = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"];
+  function paintRem() {
+    const s = remState;
+    if (!s) { remEl.innerHTML = `<h2>Promemoria settimanale via email</h2><p class="muted">${remErr ? esc(remErr) : "Caricamento…"}</p>`; return; }
+    const last = !s.last ? "Non ancora inviato." : s.last.ok ? `Ultimo invio: ${fmtDate(s.last.day)}.` : `L'invio del ${fmtDate(s.last.day)} non è riuscito: ${esc(s.last.error || "errore sconosciuto")}`;
+    remEl.innerHTML = `<h2>Promemoria settimanale via email</h2>
+      <p>Una volta a settimana il server manda un riepilogo di chi ha pagato e chi no: i clienti con lavori conclusi ancora da incassare, i lavori senza importo e i pagamenti segnati negli ultimi 7 giorni.</p>
+      ${s.mail ? `<p class="hint">Inviato da ${esc(s.from)}.</p>` : `<p class="ag-miss">Il server non ha ancora un account di posta da cui inviare. Chi gestisce il server deve impostarlo nel file lumia.env (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS). Intanto puoi già scegliere indirizzi, giorno e ora.</p>`}
+      <label class="check"><input type="checkbox" id="rem-on" ${s.on ? "checked" : ""}><span>Invia il promemoria ogni settimana</span></label>
+      <div class="field"><label for="rem-to">A questi indirizzi</label><input id="rem-to" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="ufficio@esempio.it, mario@esempio.it" value="${esc((s.to || []).join(", "))}"><span class="hint">Separati da una virgola, fino a 10.</span></div>
+      <div class="grid2">
+        <div class="field"><label for="rem-day">Giorno</label><select id="rem-day">${WEEKDAYS.map((d, i) => `<option value="${i + 1}" ${s.day === i + 1 ? "selected" : ""}>${d}</option>`).join("")}</select></div>
+        <div class="field"><label for="rem-hour">Ora</label><select id="rem-hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${s.hour === h ? "selected" : ""}>${pad(h)}:00</option>`).join("")}</select></div>
+      </div>
+      <p class="hint" id="rem-last">${last}</p>
+      <div class="err" id="rem-err" hidden></div>
+      <div class="sheet-foot"><button class="btn" type="button" id="rem-test" ${s.mail && s.to?.length ? "" : "disabled"}>Invia una prova adesso</button><button class="btn primary" type="button" id="rem-save">Salva</button></div>`;
+  }
+  async function loadReminders() {
+    if (!isAdmin()) return;
+    try { remState = await api("/api/reminders", { method: "GET" }); remErr = ""; }
+    catch (e) { remErr = e.status ? e.msg : "Connettiti a internet per vedere il promemoria via email."; }
+    if (!remEl.querySelector("input:focus, select:focus")) paintRem();
+  }
+  remEl.addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b || b.disabled) return;
+    const err = $("#rem-err"); showErr(err, "");
+    if (b.id === "rem-save") {
+      const to = $("#rem-to").value.split(/[\s,;]+/).filter(Boolean), bad = to.find((x) => !/^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[A-Za-z]{2,}$/.test(x));
+      if (bad) { $("#rem-to").focus(); return showErr(err, `Questo indirizzo email non sembra valido: ${bad}`); }
+      if ($("#rem-on").checked && !to.length) { $("#rem-to").focus(); return showErr(err, "Inserisci almeno un indirizzo email."); }
+      b.disabled = true;
+      try {
+        remState = await api("/api/reminders", { body: { on: $("#rem-on").checked, to, day: Number($("#rem-day").value), hour: Number($("#rem-hour").value) } });
+        paintRem(); toast(remState.on ? `Promemoria attivo: ogni ${WEEKDAYS[remState.day - 1].toLowerCase()} alle ${pad(remState.hour)}:00` : "Promemoria spento");
+      } catch (x) { showErr(err, x.msg || "Connettiti a internet per salvare."); b.disabled = false; }
+    }
+    if (b.id === "rem-test") {
+      b.disabled = true; b.textContent = "Invio…";
+      try { await api("/api/reminders/test"); toast(`Email di prova inviata a ${remState.to.join(", ")}`); }
+      catch (x) { showErr(err, x.msg || "Connettiti a internet per inviare la prova."); }
+      finally { b.disabled = false; b.textContent = "Invia una prova adesso"; }
+    }
+  });
+
+  // The client paid us: for one job, or several at once (one bank transfer for all).
+  let kpJobs = [];
+  function openClientPaid(ids) {
+    const list = ids.map((id) => state.jobs.find((j) => j.id === id)).filter((j) => j && !j.archived);
+    if (!list.length || !isAdmin()) return;
+    kpJobs = list.map((j) => j.id);
+    const names = [...new Set(list.map((j) => (j.client || "").trim()).filter(Boolean))];
+    $("#kp-who").textContent = names.join(", ") || "Cliente";
+    $("#kp-jobs").innerHTML = list.map((j) => `<label class="kp-job"><input type="checkbox" value="${j.id}" checked ${list.length === 1 ? "hidden" : ""}><span class="nm">${esc(j.title || jobName(j))}<span class="sub">${jobRange(j)} · ${invOf(j) === "invoiced" ? "fatturato" : "non fatturato"}</span></span><span class="mono">${noAmount(j) ? "importo da inserire" : money(jobMoney(j).billed)}</span></label>`).join("");
+    $("#kp-date").value = isoDay(); $("#kp-method").value = "Bank transfer"; $("#kp-note").value = "";
+    showErr($("#kp-err"), ""); kpTotal();
+    openSheet("#d-kpaid");
+  }
+  const kpPicked = () => $$("#kp-jobs input:checked").map((i) => state.jobs.find((j) => j.id === i.value)).filter(Boolean);
+  function kpTotal() {
+    const sel = kpPicked(), tot = sel.reduce((t, j) => t + jobMoney(j).billed, 0);
+    $("#kp-total").textContent = sel.length > 1 ? `${sel.length} lavori · totale ${money(tot)}` : sel.length ? `Importo ${money(tot)}` : "Nessun lavoro scelto";
+  }
+  $("#kp-jobs").addEventListener("change", kpTotal);
+  $("#d-kpaid form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const err = $("#kp-err"), sel = kpPicked(), date = $("#kp-date").value;
+    if (!sel.length) return showErr(err, "Scegli almeno un lavoro.");
+    if (!date) return showErr(err, "Scegli la data del pagamento.");
+    if (date > isoDay()) return showErr(err, "La data del pagamento è nel futuro.");
+    attempt(e.currentTarget, err, async () => {
+      const how = { invoiceStatus: "paid", clientPaidAt: date, clientPayMethod: $("#kp-method").value, clientPayNote: $("#kp-note").value.trim() };
+      await saveMany("jobs", sel.map((j) => ({ ...j, ...how })));
+      $("#d-kpaid").close();
+      toast(sel.length === 1 ? "Pagamento del cliente segnato" : `${sel.length} lavori segnati come pagati`);
+    });
+  });
+
   let installEvt = null;
   // Opened inside the Android or iPhone app (they add this to the browser's user agent).
   const inLumiaApp = /LumiaApp/.test(navigator.userAgent);
@@ -708,6 +790,7 @@
       : isIOS ? `<p>Su iPhone o iPad: in Safari tocca <b>Condividi</b>, poi <b>Aggiungi alla schermata Home</b>. Si aprirà come un'app e funzionerà anche senza campo.</p>`
       : `<p>In Chrome o Edge usa l'icona di installazione nella barra degli indirizzi, oppure dal menu <b>Installa app</b> / <b>Aggiungi a schermata Home</b>. Su iPhone usa <b>Condividi → Aggiungi alla schermata Home</b> in Safari.</p>`;
     const ag = document.activeElement?.id === "agency" ? document.activeElement : null;
+    const remFocus = remEl.contains(document.activeElement) ? document.activeElement : null;
     const agencyDraft = ag ? [ag.value, ag.selectionStart ?? ag.value.length] : null; // keep typing across a background redraw
     el.innerHTML = `
       <section class="panel">
@@ -759,8 +842,10 @@
             <button class="btn sm ${a.disabled ? "" : "danger"}" type="button" data-act="toggle-disabled" data-id="${a.id}">${a.disabled ? "Riattiva" : "Disattiva"}</button>`}`}
           </div></div>`).join("")}</div>
       </section>
+      <div id="rem-slot"></div>
       ${placesPanel()}
       <section class="panel wide" id="activity">${activityShell()}</section>` : ""}`;
+    if ($("#rem-slot")) { $("#rem-slot").replaceWith(remEl); if (!remEl.firstChild) paintRem(); remFocus?.focus(); }
     $("#install-btn")?.addEventListener("click", async () => { installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; renderSettings(); });
     $("#currency")?.addEventListener("change", (e) => save("settings", { ...state.settings, id: "main", currency: e.target.value }).then(() => toast("Valuta salvata")));
     if (agencyDraft && $("#agency")) { const a = $("#agency"); a.value = agencyDraft[0]; a.focus(); a.setSelectionRange(agencyDraft[1], agencyDraft[1]); }
@@ -1898,6 +1983,7 @@ ${docCss()}
       "request.cancel": `ha annullato la richiesta ${esc(i.title || "")}`,
       "request.accept": `ha accettato la richiesta ${esc(i.title || "")}${i.client ? " di " + esc(i.client) : ""}`,
       "request.decline": `ha rifiutato la richiesta ${esc(i.title || "")}${i.client ? " di " + esc(i.client) : ""}`,
+      "reminders.edit": i.on ? `ha impostato il promemoria settimanale via email (${i.n} ${i.n === 1 ? "indirizzo" : "indirizzi"})` : "ha spento il promemoria settimanale via email",
       "account.add": `ha creato un accesso ${i.role === "admin" ? "amministratore" : "collaboratore"} per ${T}`,
       "account.link": `ha collegato l'accesso di ${T} a ${P}`,
       "account.unlink": `ha scollegato l'accesso di ${T} da ${P}`,
@@ -2270,7 +2356,8 @@ ${docCss()}
       ${paid || j.archived ? "" : `<span class="ag-acts">${noAmount(j) ? `<button class="btn sm" type="button" data-act="job-edit" data-id="${j.id}">Inserisci importo</button>` : `${invOf(j) === "not invoiced" ? `<button class="btn quiet sm" type="button" data-act="job-inv" data-v="invoiced" data-id="${j.id}">Fatturato</button>` : ""}<button class="btn sm" type="button" data-act="job-inv" data-v="paid" data-id="${j.id}">Ha pagato</button>`}</span>`}</div>`;
     $("#ag-clients").innerHTML = list.length ? `<div class="clients">${list.map((c) => {
       const jobs = c.jobs.filter((x) => agUI.show === "all" || (!x.paid && (x.done || noAmount(x.j)))).sort((a, b) => byStart(b.j, a.j));
-      return `<article class="client"><div class="client-head"><h3>${esc(c.name)}</h3><span>${[c.open ? `${c.open} ${c.open === 1 ? "pagamento in sospeso" : "pagamenti in sospeso"}` : "", c.ahead > 0.004 ? `+ ${money(c.ahead)} in arrivo` : ""].filter(Boolean).join(" · ")}</span></div>
+      const owing = c.jobs.filter((x) => !x.paid && x.done && !x.j.archived && !noAmount(x.j)).map((x) => x.j.id);
+      return `<article class="client"><div class="client-head"><h3>${esc(c.name)}</h3><span>${[c.open ? `${c.open} ${c.open === 1 ? "pagamento in sospeso" : "pagamenti in sospeso"}` : "", c.ahead > 0.004 ? `+ ${money(c.ahead)} in arrivo` : ""].filter(Boolean).join(" · ")}</span>${owing.length > 1 ? `<button class="btn sm" type="button" data-act="client-paid-all" data-ids="${owing.join(",")}">Ha pagato tutto (${owing.length})</button>` : ""}</div>
         <div class="figs">
           <div><span class="k">Ci deve</span><span class="v ${c.due > 0.004 ? "owed" : "zero"}">${money(c.due)}</span></div>
           <div><span class="k">Ci ha pagato</span><span class="v">${money(c.got)}</span></div>
@@ -2428,7 +2515,7 @@ ${docCss()}
       : `<div class="settle-foot"><span>Per archiviare manca: ${[st.clientPaid ? "" : "il pagamento del cliente", st.crewDone ? "" : (st.nOwed - st.nPaid === 1 ? "1 persona da pagare" : `${st.nOwed - st.nPaid} persone da pagare`)].filter(Boolean).join(" e ")}.</span></div>`;
     return `<section class="settle">
       <div class="settle-side">
-        <div class="settle-h"><span class="step ${st.clientPaid ? "ok" : ""}">1</span><div><h4>Il cliente ci ha pagato?</h4><p>${st.clientPaid ? `Sì${j.clientPaidAt ? `, il ${fmtDate(j.clientPaidAt)}` : ""}.` : inv === "invoiced" ? "Fattura inviata, in attesa del pagamento." : "Non ancora fatturato."}</p></div></div>
+        <div class="settle-h"><span class="step ${st.clientPaid ? "ok" : ""}">1</span><div><h4>Il cliente ci ha pagato?</h4><p>${st.clientPaid ? `Sì${j.clientPaidAt ? `, il ${fmtDate(j.clientPaidAt)}` : ""}${j.clientPayMethod ? ` · ${esc(methodLabel(j.clientPayMethod).toLowerCase())}` : ""}${j.clientPayNote ? ` · ${esc(j.clientPayNote)}` : ""}.` : inv === "invoiced" ? "Fattura inviata, in attesa del pagamento." : "Non ancora fatturato."}</p></div></div>
         <div class="seg" role="group" aria-label="Pagamento del cliente">${Object.entries(INV).map(([v, l]) => `<button type="button" data-act="job-inv" data-id="${j.id}" data-v="${v}" aria-pressed="${inv === v}" ${j.archived ? "disabled" : ""}>${v === "paid" ? "Ha pagato" : l}</button>`).join("")}</div>
       </div>
       <div class="settle-side">
@@ -2554,6 +2641,7 @@ ${docCss()}
         notes: $("#jf-notes").value.trim(), payNote: $("#jf-paynote").value.trim(), people: [...pickedPeople()], modelPay, billing,
         fee: billing === "flat" ? round2(amt) : Number(prev?.fee) || 0, clientRate: billing === "hourly" ? round2(amt) : Number(prev?.clientRate) || 0,
         invoiceStatus: $("#jf-inv").value, clientPaidAt: $("#jf-inv").value === "paid" ? prev?.clientPaidAt || isoDay() : "",
+        clientPayMethod: $("#jf-inv").value === "paid" ? prev?.clientPayMethod || "" : "", clientPayNote: $("#jf-inv").value === "paid" ? prev?.clientPayNote || "" : "",
         ...(!prev && jobFromRequest ? { requestId: jobFromRequest } : {}),
       });
       const rq = !prev && jobFromRequest && state.requests.find((x) => x.id === jobFromRequest);
@@ -2718,9 +2806,10 @@ ${docCss()}
       case "job-inv": {
         const j = state.jobs.find((x) => x.id === id);
         if (!j || !isAdmin() || j.archived || invOf(j) === t.dataset.v) return;
-        const paid = t.dataset.v === "paid";
-        return save("jobs", { ...j, invoiceStatus: t.dataset.v, clientPaidAt: paid ? isoDay() : "" }).then(() => toast(paid ? "Il cliente ha pagato: segnato" : `Segnato come ${INV[t.dataset.v].toLowerCase()}`));
+        if (t.dataset.v === "paid") return openClientPaid([id]);
+        return save("jobs", { ...j, invoiceStatus: t.dataset.v, clientPaidAt: "", clientPayMethod: "", clientPayNote: "" }).then(() => toast(`Segnato come ${INV[t.dataset.v].toLowerCase()}`));
       }
+      case "client-paid-all": return openClientPaid((t.dataset.ids || "").split(",").filter(Boolean));
       case "job-pay": return openPay(t.dataset.person, id);
       case "req-accept": {
         const r = state.requests.find((x) => x.id === id); if (!r || !isAdmin()) return;
@@ -3101,7 +3190,7 @@ ${docCss()}
     ui.tab = TABS.includes(h) ? h : isAdmin() ? "calendar" : staffMe() ? "me" : "team";
     $$(".nav a, .gear").forEach((a) => (a.dataset.tab === ui.tab || (a.dataset.tab === "team" && ui.tab === "me") ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
     $$("[data-view]").forEach((v) => (v.hidden = v.dataset.view !== ui.tab));
-    if (ui.tab === "settings") { act.loaded = false; loadAccounts(); }
+    if (ui.tab === "settings") { act.loaded = false; loadAccounts(); loadReminders(); }
     render();
     window.scrollTo(0, 0);
   }
@@ -3300,7 +3389,7 @@ ${docCss()}
   }
 
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=12"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=13"), { scope: ROOT }).catch(() => {});
     await loadSite();
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;

@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Lumia">
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=12">
-<script src="app.js?v=12" defer></script>
+<link rel="stylesheet" href="styles.css?v=13">
+<script src="app.js?v=13" defer></script>
 </head>
 <body>
 
@@ -559,6 +559,24 @@
       <p class="hint">Le vedono solo l'ufficio e la persona stessa.</p>
       <div class="err" id="co-err" hidden></div>
       <div class="sheet-foot"><button class="btn" type="button" data-close>Annulla</button><button class="btn primary" type="submit">Salva coordinate</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="d-kpaid">
+  <form class="sheet-form" novalidate>
+    <div class="sheet-head"><h3>Il cliente ha pagato</h3><button class="x" type="button" data-close aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <p class="hint" id="kp-who"></p>
+      <div class="kp-jobs" id="kp-jobs"></div>
+      <div class="calc" id="kp-total"></div>
+      <div class="grid2">
+        <div class="field"><label for="kp-date">Pagato il</label><input id="kp-date" type="date" required></div>
+        <div class="field"><label for="kp-method">Come</label><select id="kp-method"><option value="Bank transfer">Bonifico</option><option value="Cash">Contanti</option><option value="Card">Carta</option><option value="Other">Altro</option></select></div>
+      </div>
+      <div class="field"><label for="kp-note">Nota</label><input id="kp-note" placeholder="Riferimento del bonifico, numero di fattura…" autocomplete="off" maxlength="200"></div>
+      <div class="err" id="kp-err" hidden></div>
+      <div class="sheet-foot"><button class="btn" type="button" data-close>Annulla</button><button class="btn primary" type="submit">Segna come pagato</button></div>
     </div>
   </form>
 </dialog>

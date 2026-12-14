@@ -239,6 +239,12 @@ main { min-width: 0; padding: 30px max(24px, env(safe-area-inset-right, 0px)) 80
 .pill.paid { background: var(--paid-wash); color: var(--paid); }
 .pill.over { background: var(--risk-wash); color: var(--risk); }
 .pill.wait { background: var(--sunken); color: var(--ink-2); }
+.pill.absent { background: var(--risk-wash); color: var(--risk); }
+.jcrew .pill.absent, .lv td .pill.absent { font-size: 11px; padding: 1px 8px; }
+.absent-chk { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin: 4px 0 12px; cursor: pointer; }
+.absent-chk input { width: 17px; height: 17px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.absent-chk > span { display: flex; flex-direction: column; gap: 2px; }
+.pickp.off { opacity: .45; }
 
 .where { display: flex; gap: 10px; align-items: center; padding: 9px 10px; border-radius: var(--r-md); background: var(--sunken); min-width: 0; }
 .where svg { width: 16px; height: 16px; flex: none; stroke: var(--muted); fill: none; stroke-width: 1.8; }

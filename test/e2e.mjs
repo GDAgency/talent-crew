@@ -637,10 +637,12 @@ await step("client payments and the weekly email", async () => {
   ok("settings show the mail account the server sends from", (await a.textContent("#rem-panel")).includes("ufficio@example.test"));
   await a.check("#rem-on"); await a.fill("#rem-to", "ufficio@example.test, non-una-email"); await a.click("#rem-save"); await a.waitForTimeout(400);
   ok("a wrong address is refused", (await a.textContent("#rem-err")).includes("non-una-email"));
-  await a.fill("#rem-to", "Ufficio@Example.test, socio@example.test"); await a.selectOption("#rem-day", "1"); await a.selectOption("#rem-hour", "9");
+  const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Rome", weekday: "short" }).format(new Date())) + 1;
+  const notToday = String((wd % 7) + 1); // not today, or it would go out as soon as it's saved
+  await a.fill("#rem-to", "Ufficio@Example.test, socio@example.test"); await a.selectOption("#rem-day", notToday); await a.selectOption("#rem-hour", "9");
   await a.click("#rem-save"); await a.waitForTimeout(500);
   await a.reload(); await a.waitForSelector("#rem-panel #rem-to"); await a.waitForTimeout(600);
-  ok("the settings are kept", (await a.inputValue("#rem-to")) === "ufficio@example.test, socio@example.test" && await a.isChecked("#rem-on") && (await a.inputValue("#rem-day")) === "1" && (await a.inputValue("#rem-hour")) === "9");
+  ok("the settings are kept", (await a.inputValue("#rem-to")) === "ufficio@example.test, socio@example.test" && await a.isChecked("#rem-on") && (await a.inputValue("#rem-day")) === notToday && (await a.inputValue("#rem-hour")) === "9");
   await a.locator("#rem-panel").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/23b-reminder-settings.png" });
   const n0 = mails.length;
   await a.click("#rem-test"); await a.waitForFunction((n) => !document.querySelector("#rem-test").disabled && document.querySelector("#rem-test").textContent.includes("prova"), n0); await a.waitForTimeout(300);
@@ -650,7 +652,6 @@ await step("client payments and the weekly email", async () => {
   ok("subject says how much is to collect", /Subject: =\?UTF-8\?B\?/.test(m?.raw || "") || /Subject: Lumia/.test(m?.raw || ""), (m?.raw || "").split("\r\n").find((l) => l.startsWith("Subject")));
   fs.writeFileSync(OUT + "/23c-weekly-email.html", (body.match(/<!doctype html>[\s\S]*<\/html>/) || [""])[0]);
   // The schedule: today, from midnight on → it goes once, not again.
-  const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Rome", weekday: "short" }).format(new Date())) + 1;
   await a.selectOption("#rem-day", String(wd)); await a.selectOption("#rem-hour", "0"); await a.click("#rem-save"); await a.waitForTimeout(300);
   const n1 = mails.length;
   for (let i = 0; i < 20 && mails.length === n1; i++) await a.waitForTimeout(500);
@@ -660,6 +661,37 @@ await step("client payments and the weekly email", async () => {
   ok("settings show when it was last sent", (await a.textContent("#rem-last")).includes("Ultimo invio"), await a.textContent("#rem-last"));
   const r403 = await s.evaluate(async () => (await fetch("api/reminders")).status);
   ok("staff can't see or change the email settings", r403 === 403, r403);
+});
+
+await step("job with the model absent", async () => {
+  const row = '#lv tr:has-text("Senza modella QA")';
+  await a.goto(ADMIN + "/#jobs"); await a.waitForSelector('[data-view="jobs"]:not([hidden])'); await a.click('[data-view="jobs"] [data-act="job-add"]'); await a.waitForSelector("#d-jobform[open]");
+  await a.fill("#jf-client", "Cliente assente"); await a.fill("#jf-name", "Senza modella QA");
+  await a.check(`#jf-people input[value="${ids["Martina Rossi"]}"]`); await a.check(`#jf-people input[value="${ids["Luca Bianchi"]}"]`);
+  await a.check("#jf-nomodel");
+  const offModels = await a.locator("#jf-people .pickp.off input:disabled").count();
+  ok("Modella assente unticks and locks the models (technicians stay) and hides the new-model box", offModels > 0 && !(await a.isChecked(`#jf-people input[value="${ids["Martina Rossi"]}"]`)) && await a.isChecked(`#jf-people input[value="${ids["Luca Bianchi"]}"]`) && await a.isHidden("#jf-new-row") && (await a.locator("#jf-pay .payrow").count()) === 0);
+  await a.locator("#jf-nomodel").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/40-job-absent-form.png" });
+  await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden); await synced(a); await a.waitForTimeout(600);
+  ok("Lavori shows Modella assente", (await a.textContent(`${row} .pill.absent`)).includes("Modella assente"));
+  await a.selectOption("#lv-status", "absent"); await a.waitForTimeout(200);
+  ok("filter by Modella assente", (await a.locator("#lv tbody tr").count()) >= 1 && (await a.locator("#lv tbody tr .pill.absent").count()) === (await a.locator("#lv tbody tr").count()));
+  await a.screenshot({ path: OUT + "/41-lavori-absent.png" }); await a.selectOption("#lv-status", "");
+  const rs = await a.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);
+  const j = rs.find((r) => r.c === "jobs" && r.data.title === "Senza modella QA");
+  ok("server keeps the job with no model", j?.data.noModel === true && j.data.people.length === 1 && j.data.people[0] === ids["Luca Bianchi"], j?.data);
+  await a.click(`${row} .comp-name`); await a.waitForSelector("#d-job[open]");
+  ok("job page says Modella assente", (await a.locator(".pill.absent:visible").count()) >= 1);
+  await a.screenshot({ path: OUT + "/42-job-absent-detail.png" });
+  const edit = a.locator('#d-job [data-act="job-edit"]').first();
+  if (await edit.count()) {
+    await edit.click(); await a.waitForSelector("#d-jobform[open]");
+    ok("editing keeps the mark", await a.isChecked("#jf-nomodel"));
+    await a.uncheck("#jf-nomodel"); await a.check(`#jf-people input[value="${ids["Martina Rossi"]}"]`);
+    await a.click('#d-jobform [type="submit"]'); await a.waitForSelector("#d-jobform", hidden); await synced(a); await a.waitForTimeout(500);
+    await a.goto(ADMIN + "/#jobs"); await a.waitForSelector('[data-view="jobs"]:not([hidden])'); await a.waitForTimeout(400);
+    ok("booking a model later clears the mark", (await a.locator(`${row} .pill.absent`).count()) === 0 && (await a.textContent(row)).includes("Martina"));
+  } else ok("edit button on the job page", false);
 });
 
 console.log("errors:", errors.length ? errors : "none");

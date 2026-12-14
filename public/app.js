@@ -2083,6 +2083,9 @@ ${docCss()}
   const jobRange = (j) => (jobEnd(j) > j.date ? `${fmtShort(j.date)} – ${fmtShort(jobEnd(j))}` : fmtShort(j.date));
   const invOf = (j) => (INV[j.invoiceStatus] ? j.invoiceStatus : "not invoiced");
   const crewOf = (j) => (j.people || []).filter((id) => state.people.some((p) => p.id === id));
+  // Marked "Modella assente" in the job form: the job is there with no model booked (yet).
+  const modelAbsent = (j) => !!j.noModel && !crewOf(j).some((id) => isModel(state.people.find((p) => p.id === id)));
+  const absentPill = (j) => modelAbsent(j) ? `<span class="pill absent">Modella assente</span>` : "";
   const shiftCost = (s) => shiftPay(s).amount; // what the person earns for this shift (rate type, overtime)
   const byStart = (a, b) => (a.date || "").localeCompare(b.date || "") || (a.call || "").localeCompare(b.call || "");
 
@@ -2217,7 +2220,7 @@ ${docCss()}
         <span class="jtitle">${esc(jobName(j))}</span>
         ${meta ? `<span class="jmeta">${meta}</span>` : ""}
         ${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}${payNoteHtml(j)}
-        <span class="jcrew">${crew.length ? crew.map((id) => `<span class="crew-chip">${esc(personName(id))}</span>`).join("") : `<span class="muted">Ancora nessuno prenotato</span>`}${unsyncedTag("jobs", j.id)}</span>
+        <span class="jcrew">${absentPill(j)}${crew.length ? crew.map((id) => `<span class="crew-chip">${esc(personName(id))}</span>`).join("") : modelAbsent(j) ? "" : `<span class="muted">Ancora nessuno prenotato</span>`}${unsyncedTag("jobs", j.id)}</span>
       </span>${bill}
     </button>`;
   }
@@ -2477,12 +2480,12 @@ ${docCss()}
         <div><span class="eyebrow">Margine</span><span class="v ${mm.margin < -0.004 ? "neg" : "pos"}">${money(mm.margin)}</span><span class="sub">${mm.billed > 0.004 ? `${Math.round((mm.margin / mm.billed) * 100)}% del fatturato` : "Ancora niente fatturato"}</span></div>
       </div>
       ${settleBox(j)}` : ""}
-      <h4 class="eyebrow">Prenotati · ${crew.length}</h4>
+      <h4 class="eyebrow">Prenotati · ${crew.length}</h4>${modelAbsent(j) ? `<p>${absentPill(j)}</p>` : ""}
       ${crew.length ? `<div class="crew">${crew.map((pid) => {
         const p = state.people.find((x) => x.id === pid), h = hoursBy.get(pid) || 0;
         return `<div class="crew-row"><div class="who"><button class="comp-name" type="button" data-act="detail" data-id="${pid}">${esc(p.name)}</button><span>${roleLabel(p.role)}${seesPay(pid) ? ` · ${h ? hrs(h) + " registrate" : "nessuna ora registrata"}${jobFee(j, pid) !== null ? ` · compenso ${money(jobFee(j, pid))}` : ""}` : ""}</span></div>
           <button class="btn sm" type="button" data-act="job-log" data-id="${j.id}" data-person="${pid}">${ICON.clock}Registra ore</button></div>`;
-      }).join("")}</div>` : `<p class="muted">Ancora nessuno prenotato.${a ? " Modifica il lavoro per prenotare le persone." : ""}</p>`}
+      }).join("")}</div>` : modelAbsent(j) ? "" : `<p class="muted">Ancora nessuno prenotato.${a ? " Modifica il lavoro per prenotare le persone." : ""}</p>`}
       <h4 class="eyebrow">Ore su questo lavoro · ${hrs(mm.hours)}</h4>
       ${mm.shifts.length ? `<div class="tablebox"><table><thead><tr><th>Data</th><th>Persona</th><th class="n">Convocazione–fine</th><th class="n">Ore</th><th class="n">Guadagnato</th></tr></thead><tbody>
         ${mm.shifts.sort((x, y) => (y.date || "").localeCompare(x.date || "")).map((s) => `<tr><td>${fmtShort(s.date)}${unsyncedTag("shifts", s.id) ? `<span class="sub">${unsyncedTag("shifts", s.id)}</span>` : ""}</td><td class="who">${esc(personName(s.personId))}</td><td class="n">${s.start && s.end ? `${esc(s.start)}–${esc(s.end)}` : `<span class="muted">—</span>`}</td><td class="n">${hrs(s.hours)}</td><td class="n">${money(shiftCost(s))}</td></tr>`).join("")}
@@ -2563,6 +2566,7 @@ ${docCss()}
     $("#jf-clients").innerHTML = [...new Set(state.jobs.map((x) => (x.client || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, locale)).map((c) => `<option value="${esc(c)}"></option>`).join("");
     jfPay = new Map(Object.entries(j.modelPay || {}).map(([k, v]) => [k, v == null ? "" : String(v)]));
     $("#jf-new").value = "";
+    $("#jf-nomodel").checked = !!j.noModel;
     pickPeople(new Set(j.people || []));
     billingLabel();
     $("#jf-del").hidden = !id; disarm($("#jf-del"), "Elimina");
@@ -2575,6 +2579,7 @@ ${docCss()}
   function paintModelPay() {
     const list = pickedModels();
     $("#jf-pay-hint").textContent = list.length ? "Totale per tutto il lavoro, qualunque siano le ore. Vuoto: da decidere."
+      : $("#jf-nomodel").checked ? "Modella assente: nessun compenso da indicare."
       : "Seleziona un modello tra i prenotati qui sopra per indicare quanto viene pagato per questo lavoro.";
     $("#jf-pay").innerHTML = list.map((p) => `<div class="payrow"><label for="jf-pay-${esc(p.id)}">${esc(p.name)}</label><input id="jf-pay-${esc(p.id)}" data-pay="${esc(p.id)}" class="money-in" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Importo" value="${esc(jfPay.get(p.id) ?? "")}"></div>`).join("");
   }
@@ -2586,10 +2591,13 @@ ${docCss()}
     const people = state.people.slice().sort(byName);
     $("#jf-people").innerHTML = people.length ? people.map((p) => {
       const clash = date && state.jobs.find((o) => o.id !== editingJob && (o.people || []).includes(p.id) && o.date <= end && date <= jobEnd(o));
-      return `<label class="pickp"><input type="checkbox" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}><span class="nm">${esc(p.name)}</span><span class="rl ${clash ? "clash" : ""}">${clash ? `Già su ${esc(jobName(clash))}` : roleLabel(p.role)}</span></label>`;
+      const off = $("#jf-nomodel").checked && isModel(p);
+      return `<label class="pickp ${off ? "off" : ""}"><input type="checkbox" value="${p.id}" ${sel.has(p.id) && !off ? "checked" : ""} ${off ? "disabled" : ""}><span class="nm">${esc(p.name)}</span><span class="rl ${clash ? "clash" : ""}">${clash ? `Già su ${esc(jobName(clash))}` : roleLabel(p.role)}</span></label>`;
     }).join("") : `<p class="hint">Ancora nessuno in squadra. Scrivi qui sotto il nome del primo modello.</p>`;
+    $("#jf-new-row").hidden = $("#jf-nomodel").checked;
     paintModelPay();
   }
+  $("#jf-nomodel").addEventListener("change", () => { $("#jf-new").value = ""; pickPeople(pickedPeople()); });
   // A model who isn't in the team yet: added to the team and booked here, then straight to the fee.
   async function addModelHere() {
     const inp = $("#jf-new"), btn = $("#jf-new-add"), err = $("#jf-err");
@@ -2638,7 +2646,7 @@ ${docCss()}
       const billing = $("#jf-billing").value === "hourly" ? "hourly" : "flat";
       const rec = await save("jobs", {
         ...(prev || {}), client, title, date, endDate: end > date ? end : "", call: $("#jf-call").value, wrap: $("#jf-wrap").value, location: $("#jf-loc").value.trim(),
-        notes: $("#jf-notes").value.trim(), payNote: $("#jf-paynote").value.trim(), people: [...pickedPeople()], modelPay, billing,
+        notes: $("#jf-notes").value.trim(), payNote: $("#jf-paynote").value.trim(), people: [...pickedPeople()], modelPay, billing, noModel: $("#jf-nomodel").checked,
         fee: billing === "flat" ? round2(amt) : Number(prev?.fee) || 0, clientRate: billing === "hourly" ? round2(amt) : Number(prev?.clientRate) || 0,
         invoiceStatus: $("#jf-inv").value, clientPaidAt: $("#jf-inv").value === "paid" ? prev?.clientPaidAt || isoDay() : "",
         clientPayMethod: $("#jf-inv").value === "paid" ? prev?.clientPayMethod || "" : "", clientPayNote: $("#jf-inv").value === "paid" ? prev?.clientPayNote || "" : "",
@@ -2721,9 +2729,11 @@ ${docCss()}
     const q = lvUI.q.trim().toLowerCase(), bal = balances();
     const all = state.jobs.filter((j) => !q || [j.client, j.title, j.location, ...crewOf(j).map(personName)].some((v) => (v || "").toLowerCase().includes(q)))
       .map((j) => ({ j, s: jobStatus(j, bal) })).sort((a, b) => byStart(b.j, a.j));
-    const opts = `<option value="">Tutti gli stati · ${all.length}</option>` + Object.entries(LV).map(([k, [l]]) => `<option value="${k}">${l} · ${all.filter((x) => x.s.key === k).length}</option>`).join("");
+    const nAbsent = all.filter((x) => modelAbsent(x.j)).length;
+    const opts = `<option value="">Tutti gli stati · ${all.length}</option>` + Object.entries(LV).map(([k, [l]]) => `<option value="${k}">${l} · ${all.filter((x) => x.s.key === k).length}</option>`).join("")
+      + (nAbsent || lvUI.status === "absent" ? `<option value="absent">Modella assente · ${nAbsent}</option>` : "");
     const sel = $("#lv-status"); if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; } sel.value = lvUI.status;
-    const rows = all.filter((x) => !lvUI.status || x.s.key === lvUI.status);
+    const rows = all.filter((x) => !lvUI.status || (lvUI.status === "absent" ? modelAbsent(x.j) : x.s.key === lvUI.status));
     if (!rows.length) { el.innerHTML = empty("Nessun lavoro corrisponde", "Prova un altro stato o un'altra ricerca."); return; }
     el.innerHTML = `<div class="tablebox lv"><table><thead><tr><th>Lavoro</th><th>Cliente</th><th>Persone</th><th class="n">Cliente → noi</th><th class="n">Noi → squadra</th><th>Stato</th><th></th></tr></thead><tbody>${rows.map(({ j, s }) => {
       const mm = jobMoney(j), crew = s.st.crew, team = round2(crew.reduce((t, c) => t + c.earned, 0)), fp = feePeople(j);
@@ -2732,7 +2742,7 @@ ${docCss()}
       return `<tr>
         <td class="lv-job"><button class="comp-name" type="button" data-act="job-open" data-id="${j.id}">${esc(j.title || jobName(j))}</button><span class="sub">${jobRange(j)}${j.archived ? " · archiviato" : ""} ${unsyncedTag("jobs", j.id)}</span>${jobNotes(j) ? `<span class="jnote">${esc(jobNotes(j))}</span>` : ""}${payNoteHtml(j)}</td>
         <td data-l="Cliente">${esc(j.client || "—")}</td>
-        <td data-l="Persone">${crew.length ? crew.map((c) => esc(personName(c.pid))).join(", ") : `<span class="muted">Nessuno</span>`}</td>
+        <td data-l="Persone">${absentPill(j)}${crew.length ? `${modelAbsent(j) ? " " : ""}${crew.map((c) => esc(personName(c.pid))).join(", ")}` : modelAbsent(j) ? "" : `<span class="muted">Nessuno</span>`}</td>
         <td class="n" data-l="Cliente → noi">${noAmount(j) ? `<span class="muted">—</span>` : billedLabel(j, mm)}</td>
         <td class="n" data-l="Noi → squadra">${money(team)}</td>
         <td class="lv-st"><span class="pill ${s.cls}">${s.label}</span>${s.notes.map((n) => `<span class="sub">${n}</span>`).join("")}</td>
@@ -3038,7 +3048,7 @@ ${docCss()}
       const crew = crewOf(j).filter((id) => ids.has(id));
       if (!crew.length && (cui.role || crewOf(j).length)) continue;
       const done = new Set(state.shifts.filter((s) => s.jobId === j.id && s.date === day).map((s) => s.personId)).size;
-      const ev = { kind: "job", title: jobName(j), sub: j.location || "", jnotes: jobNotes(j), jobId: j.id, who: crew.length ? crew.map(first).join(", ") : "Nessuno prenotato", note: done ? `ore registrate ${done}/${crew.length}` : "" };
+      const ev = { kind: "job", title: jobName(j), sub: j.location || "", jnotes: jobNotes(j), jobId: j.id, who: [modelAbsent(j) ? "Modella assente" : "", crew.map(first).join(", ")].filter(Boolean).join(" · ") || "Nessuno prenotato", note: done ? `ore registrate ${done}/${crew.length}` : "" };
       const sp = jobSpan(j, day); if (sp) timed.push({ ...ev, s: sp[0], e: sp[1] }); else allday.push(ev);
     }
     for (const s of state.shifts) {

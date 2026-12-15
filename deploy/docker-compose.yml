@@ -22,7 +22,7 @@ services:
     environment:
       DATA_DIR: /data
       ADMIN_HOSTS: adminlumia.rogatski.com
-      CLIENT_HOSTS: lumia.rogatski.com
+      CLIENT_HOSTS: lumia.rogatski.com,portal.gdagency.it
       ADMIN_PATH: /admin
       COOKIE_SECURE: "1"
     volumes:

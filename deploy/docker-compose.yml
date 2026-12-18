@@ -33,6 +33,21 @@ services:
       timeout: 5s
       retries: 3
 
+  web:
+    # portal.gdagency.it, served directly with HTTPS (see Caddyfile). lumia.rogatski.com stays on the tunnel.
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${LUMIA_HOME:-/data/lumia}/caddy/data:/data
+      - ${LUMIA_HOME:-/data/lumia}/caddy/config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+
   tunnel:
     image: cloudflare/cloudflared:2026.10.2
     restart: unless-stopped

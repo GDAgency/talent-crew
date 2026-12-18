@@ -1,0 +1,9 @@
+# portal.gdagency.it served straight from this machine (not through the Cloudflare tunnel).
+# Caddy gets and renews the HTTPS certificate by itself; the router must forward ports 80 and 443 here.
+portal.gdagency.it {
+	encode gzip
+	reverse_proxy app:3000 {
+		# Visitors here don't come through Cloudflare: never trust a CF header they send themselves.
+		header_up -Cf-Connecting-Ip
+	}
+}

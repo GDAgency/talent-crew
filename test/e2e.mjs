@@ -694,6 +694,71 @@ await step("job with the model absent", async () => {
   } else ok("edit button on the job page", false);
 });
 
+await step("customer billing data, invoice request and customer email", async () => {
+  const post = (pg, changes) => pg.evaluate(async (ch) => (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: JSON.stringify({ since: 1e15, changes: ch }) })).json(), changes);
+  const recs = (pg) => pg.evaluate(async () => (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records);
+  const day = (off) => { const d = new Date(); d.setDate(d.getDate() + off); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const now = Date.now(), M = ids["Martina Rossi"];
+  const martina = (await recs(a)).find((r) => r.c === "people" && r.id === M).data;
+  await post(a, [
+    { c: "people", id: M, data: { ...martina, payHolder: "Martina Rossi", iban: "IT60X0542811101000000123456", updatedAt: now } },
+    { c: "jobs", id: "qa-vd-1", data: { id: "qa-vd-1", client: "Verdi Srl", title: "Shooting catalogo", date: day(-6), people: [], billing: "flat", fee: 500, invoiceStatus: "not invoiced", updatedAt: now } },
+    { c: "jobs", id: "qa-vd-2", data: { id: "qa-vd-2", client: "Verdi Srl", title: "Evento negozio", date: day(-4), people: [M], modelPay: { [M]: 200 }, clientPays: "models", billing: "flat", fee: 100, invoiceStatus: "not invoiced", updatedAt: now } },
+    { c: "jobs", id: "qa-vd-3", data: { id: "qa-vd-3", client: "Verdi Srl", title: "Sfilata estate", date: day(-30), people: [], billing: "flat", fee: 900, invoiceStatus: "paid", clientPaidAt: day(-10), clientPayMethod: "Bank transfer", updatedAt: now } },
+  ]);
+  // Settings: the accountant's address and the agency's bank details.
+  await a.goto(ADMIN + "/#settings"); await a.reload(); await a.waitForSelector("#bill-panel #bill-to"); await a.waitForTimeout(400);
+  await a.fill("#bill-to", "commercialista@example.test"); await a.fill("#bill-holder", "Agenzia QA");
+  await a.fill("#bill-iban", "IT60 X054 2811 1010 0000 0123 499"); await a.click("#bill-save"); await a.waitForTimeout(300);
+  ok("a wrong IBAN for the agency is refused", (await a.textContent("#bill-err")).includes("IBAN"));
+  await a.fill("#bill-iban", "IT92A0306909606100000063190"); await a.fill("#bill-other", "Causale: numero di fattura"); await a.click("#bill-save"); await a.waitForTimeout(500);
+  await a.reload(); await a.waitForSelector("#bill-panel #bill-to"); await a.waitForTimeout(500);
+  ok("billing settings are kept", (await a.inputValue("#bill-to")) === "commercialista@example.test" && (await a.inputValue("#bill-iban")).replace(/\s/g, "") === "IT92A0306909606100000063190");
+  await a.locator("#bill-panel").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/50-billing-settings.png" });
+  // Agenzia → Verdi Srl: billing data.
+  await a.goto(ADMIN + "/#agency"); await a.reload(); await a.waitForSelector('[data-view="agency"]:not([hidden])'); await synced(a); await a.waitForTimeout(600);
+  const card = 'article.client:has(h3:text-is("Verdi Srl"))';
+  ok("Agenzia offers billing data, invoice and email", (await a.textContent(`${card} .client-acts`)).includes("Aggiungi dati di fatturazione") && (await a.textContent(`${card} [data-act="client-invoice"]`)).includes("(2)"));
+  await a.click(`${card} [data-act="client-info"]`); await a.waitForSelector("#d-client[open]");
+  ok("company name starts as the client name", (await a.inputValue("#cl-company")) === "Verdi Srl");
+  await a.fill("#cl-company", "Verdi S.r.l."); await a.fill("#cl-vat", "1234567890"); await a.click('#d-client [type="submit"]'); await a.waitForTimeout(200);
+  ok("a short partita IVA is refused", (await a.textContent("#cl-err")).includes("11 cifre"));
+  await a.fill("#cl-vat", "12345678903"); await a.fill("#cl-address", "Via Torino 5"); await a.fill("#cl-city", "Milano"); await a.fill("#cl-zip", "20123"); await a.fill("#cl-province", "mi");
+  await a.fill("#cl-sdi", "m5uxcr1"); await a.fill("#cl-email", "Pagamenti@Verdi.example"); await a.fill("#cl-contact", "Anna Verdi");
+  await a.screenshot({ path: OUT + "/51-client-data.png" });
+  await a.click('#d-client [type="submit"]'); await a.waitForSelector("#d-client", hidden); await synced(a); await a.waitForTimeout(400);
+  const cl = (await recs(a)).find((r) => r.c === "clients" && r.data.name === "Verdi Srl");
+  ok("billing data saved on the server", cl?.data.vat === "12345678903" && cl.data.sdi === "M5UXCR1" && cl.data.province === "MI" && cl.data.email === "pagamenti@verdi.example".replace("pagamenti@verdi", "Pagamenti@Verdi") || cl?.data.email?.toLowerCase() === "pagamenti@verdi.example", cl?.data);
+  // Invoice request.
+  await a.click(`${card} [data-act="client-invoice"]`); await a.waitForSelector("#d-invoice[open]"); await a.waitForTimeout(500);
+  ok("invoice dialog: both jobs ticked, data complete, goes to the accountant", (await a.locator("#iv-jobs input:checked").count()) === 2 && (await a.textContent("#iv-total")).includes("600") && (await a.textContent("#iv-data")).includes("12345678903") && !(await a.textContent("#iv-data")).includes("Mancano") && (await a.textContent("#iv-to")).includes("commercialista@example.test"));
+  await a.fill("#iv-note", "Scadenza 30 giorni"); await a.click("#iv-preview"); await a.waitForTimeout(800);
+  const prevTxt = await a.frameLocator("#iv-prev").locator("body").textContent();
+  ok("invoice preview shows the data and jobs", prevTxt.includes("Verdi S.r.l.") && prevTxt.includes("Shooting catalogo") && prevTxt.includes("Scadenza 30 giorni"));
+  await a.screenshot({ path: OUT + "/52-invoice-dialog.png" });
+  const n0 = mails.length;
+  await a.click("#iv-send"); await a.waitForSelector("#d-invoice", hidden, { timeout: 15000 }); await synced(a); await a.waitForTimeout(400);
+  const im = mails[n0], it = im ? mailText(im) : "";
+  ok("invoice request sent to the accountant with the client's data", !!im && im.to.join() === "commercialista@example.test" && it.includes("12345678903") && it.includes("M5UXCR1") && it.includes("Evento negozio") && /600,00/.test(it), im && im.to);
+  const jr = (await recs(a)).filter((r) => r.c === "jobs" && ["qa-vd-1", "qa-vd-2"].includes(r.id));
+  ok("jobs marked Fatturato and the request remembered", jr.length === 2 && jr.every((r) => r.data.invoiceStatus === "invoiced" && r.data.invoiceAskedAt > 0));
+  // Email to the customer.
+  await a.click(`${card} [data-act="client-mail"]`); await a.waitForSelector("#d-cmail[open]"); await a.waitForTimeout(500);
+  ok("customer email: address filled in, jobs to pay and paid ticked", (await a.inputValue("#cm-to")).toLowerCase() === "pagamenti@verdi.example" && (await a.locator("#cm-owe input:checked").count()) === 2 && (await a.locator("#cm-paid input:checked").count()) === 1 && !(await a.textContent("#cm-warn")));
+  await a.fill("#cm-msg", "Ecco il riepilogo di questo mese."); await a.click("#cm-preview"); await a.waitForTimeout(800);
+  await a.locator("#cm-prev").scrollIntoViewIfNeeded(); await a.screenshot({ path: OUT + "/53-customer-mail.png" });
+  const n1 = mails.length;
+  await a.click("#cm-send"); await a.waitForSelector("#d-cmail", hidden, { timeout: 15000 }); await a.waitForTimeout(300);
+  const cm = mails[n1], ct = cm ? mailText(cm) : "";
+  ok("customer email says what to pay and to whom", !!cm && cm.to.join() === "pagamenti@verdi.example" && ct.includes("Anna Verdi") && ct.includes("IT92A0306909606100000063190") && ct.includes("direttamente a Martina Rossi") && ct.includes("IT60X0542811101000000123456") && /800,00/.test(ct), ct.slice(0, 600));
+  ok("and the payments already received", ct.includes("PAGAMENTI GIÀ RICEVUTI") && ct.includes("Sfilata estate") && /900,00/.test(ct));
+  fs.writeFileSync(OUT + "/53b-customer-mail.html", (ct.match(/<!doctype html>[\s\S]*<\/html>/) || [""])[0]);
+  fs.writeFileSync(OUT + "/52b-invoice-mail.html", (it.match(/<!doctype html>[\s\S]*<\/html>/) || [""])[0]);
+  // Staff never see customers' billing data or these settings.
+  const st = await s.evaluate(async () => [(await fetch("api/billing")).status, (await (await fetch("api/sync", { method: "POST", headers: { "x-tc": "1", "content-type": "application/json" }, body: '{"since":0,"changes":[]}' })).json()).records.filter((r) => r.c === "clients" && !r.data.deleted).length]);
+  ok("staff can't see billing settings or customers' data", st[0] === 403 && st[1] === 0, st);
+});
+
 console.log("errors:", errors.length ? errors : "none");
 const passed = results.filter((r) => r[0] === "PASS").length;
 console.log(`${passed}/${results.length} passed`);

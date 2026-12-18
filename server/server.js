@@ -21,7 +21,7 @@ const HOST = process.env.HOST || "0.0.0.0";
 const SESSION_DAYS = 90;
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
-const COLLECTIONS = new Set(["people", "shifts", "payments", "receipts", "settings", "jobs", "places", "requests"]);
+const COLLECTIONS = new Set(["people", "shifts", "payments", "receipts", "settings", "jobs", "places", "requests", "clients"]);
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 // ---------- Two sites, one server ----------
@@ -306,7 +306,7 @@ function forceShiftTerms(prev, data) {
 // ---------- Sync ----------
 // Jobs (bookings) are admin-only to write: applyChange's staff branch denies any
 // collection it doesn't list. Staff can read jobs, but not the client billing on them.
-const JOB_MONEY_FIELDS = ["billing", "fee", "clientRate", "invoiceStatus", "clientPaidAt", "clientPayMethod", "clientPayNote", "crewPaid", "crewInvoice", "archived", "archivedAt", "payNote"];
+const JOB_MONEY_FIELDS = ["billing", "fee", "clientRate", "invoiceStatus", "clientPaidAt", "clientPayMethod", "clientPayNote", "crewPaid", "crewInvoice", "archived", "archivedAt", "payNote", "clientPays", "invoiceAskedAt"];
 // Staff see only their own money. A login linked to a person on the board gets that
 // person's rates, hours, receipts and payments, plus any hours or receipts the login
 // entered itself. Everyone else on the board comes through as name, role and location,
@@ -317,7 +317,7 @@ const PERSON_MONEY_FIELDS = [...PAY_KEYS, ...Object.keys(PAY_COORDS)];
 const ownsPerson = (user, personId) => !!user.person_id && personId === user.person_id;
 function visibleTo(user, c, data) {
   if (user.role === "admin" || !data) return true;
-  if (c === "requests") return false;
+  if (c === "requests" || c === "clients") return false; // customers' billing data: office only
   if (c === "payments") return ownsPerson(user, data.personId);
   if (c === "shifts" || c === "receipts") return ownsPerson(user, data.personId) || data.by === user.id;
   return true;
@@ -492,6 +492,8 @@ function auditChange(user, c, id, prev, data) {
     info = { title: str(cur.title, 120), client: str(cur.clientName, 80) };
   } else if (c === "places") {
     verb = add ? "place.add" : del ? "place.delete" : "place.edit"; info = { name: str(cur.name, 120) };
+  } else if (c === "clients") {
+    verb = add ? "client.add" : del ? "client.delete" : "client.edit"; info = { name: str(cur.name, 80) };
   } else return;
   writeAudit(user, verb, { c, id, personId, personName, info });
 }
@@ -878,6 +880,7 @@ async function route(req, res) {
   }
 
   if (p.startsWith("/api/reminders")) return remindersApi(req, res, user, p);
+  if (p.startsWith("/api/billing")) return billingApi(req, res, user, p);
 
   // Account management (admin only).
   if (p.startsWith("/api/users")) {
@@ -1047,12 +1050,12 @@ function officeNow(at = new Date()) {
 const addDaysIso = (d, n) => { const t = new Date(d + "T12:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
 
 // Which clients paid and which didn't: the same rules as the office's Agenzia tab.
-function paymentReport(now = new Date()) {
-  const today = officeNow(now).day, weekAgo = addDaysIso(today, -7);
+// What the office's screens work out from the ledger, for the emails the server writes.
+function ledgerTools() {
   const set = q.getRec.get("settings", "main"), settings = set && !set.deleted ? JSON.parse(set.data) : {};
   const fmt = new Intl.NumberFormat("it-IT", { style: "currency", currency: settings.currency || "EUR" });
   const money = (v) => fmt.format(Math.round((Number(v) || 0) * 100) / 100);
-  const day = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("it-IT", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const day = (d) => (d ? new Date(d + "T12:00:00Z").toLocaleDateString("it-IT", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "");
   const jobs = q.liveRecs.all("jobs").map((r) => JSON.parse(r.data));
   const hours = new Map();
   for (const r of q.liveRecs.all("shifts")) {
@@ -1063,6 +1066,14 @@ function paymentReport(now = new Date()) {
   const billed = (j) => (j.billing === "hourly" ? (hours.get(j.id) || 0) * (Number(j.clientRate) || 0) : Number(j.fee) || 0);
   const hasAmount = (j) => Number(j.billing === "hourly" ? j.clientRate : j.fee) > 0;
   const name = (j) => [j.title, j.client].filter(Boolean).join(" · ") || "Lavoro senza titolo";
+  const range = (j) => (end(j) > j.date ? `${day(j.date)} – ${day(end(j))}` : day(j.date));
+  return { settings, money, day, jobs, hours, end, billed, hasAmount, name, range, agency: String(settings.agencyName || "").trim() || "Lumia" };
+}
+const escHtml = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function paymentReport(now = new Date()) {
+  const today = officeNow(now).day, weekAgo = addDaysIso(today, -7);
+  const { money, day, jobs, end, billed, hasAmount, name } = ledgerTools();
   const open = jobs.filter((j) => j.invoiceStatus !== "paid" && !j.archived && end(j) && end(j) <= today);
   const unpaid = open.filter((j) => hasAmount(j) && billed(j) > 0.004).sort((a, b) => end(a).localeCompare(end(b)));
   const noAmount = open.filter((j) => !hasAmount(j));
@@ -1162,6 +1173,196 @@ async function remindersApi(req, res, user, p) {
     lastTestMail = Date.now();
     try { const r = await sendReport(cfg.to); return send(res, 200, { ok: true, unpaid: r.unpaid }); }
     catch (e) { return fail(res, 502, e.message); }
+  }
+  return fail(res, 404, "Non trovato.");
+}
+
+// ---------- Customers: invoice requests to the accountant, payment summaries to customers ----------
+// Billing data of each customer is a synced record ("clients", office only) matched to jobs by name.
+// The office's settings for these emails: who issues the invoices, and where customers pay the agency.
+const BILL_DEFAULT = { to: [], holder: "", iban: "", other: "" };
+const normName = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+const clientRecord = (name) => q.liveRecs.all("clients").map((r) => JSON.parse(r.data)).find((c) => normName(c.name) === normName(name)) || null;
+const personRecord = (id) => { const r = id && q.getRec.get("people", id); return r && !r.deleted ? JSON.parse(r.data) : null; };
+const emailList = (v, max) => [...new Set((Array.isArray(v) ? v : String(v || "").split(/[\s,;]+/)).map((x) => str(x, 120).trim().toLowerCase()).filter(Boolean))].slice(0, max + 1);
+const mailBox = (eyebrow, title, inner, foot) => `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f6f4;font-family:Arial,Helvetica,sans-serif;color:#1a1a1a">
+<div style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;padding:24px">
+<p style="margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#666">${escHtml(eyebrow)}</p>
+<h1 style="font-size:22px;margin:6px 0 12px">${escHtml(title)}</h1>
+${inner}
+${foot ? `<p style="margin:22px 0 0;color:#888;font-size:12px">${foot}</p>` : ""}
+</div></body></html>`;
+const MTD = 'style="padding:6px 8px;border-bottom:1px solid #e5e5e5;vertical-align:top"', MTDN = 'style="padding:6px 8px;border-bottom:1px solid #e5e5e5;text-align:right;white-space:nowrap;vertical-align:top"';
+const MTH = 'style="padding:6px 8px;background:#f1f1ee;text-align:left;font-size:12px"', MTHN = 'style="padding:6px 8px;background:#f1f1ee;text-align:right;font-size:12px"';
+const mh2 = (t) => `<h2 style="font-size:16px;margin:24px 0 8px">${escHtml(t)}</h2>`;
+const mpara = (t) => String(t || "").trim().split(/\n{2,}/).map((x) => `<p style="margin:0 0 10px">${escHtml(x).replace(/\n/g, "<br>")}</p>`).join("");
+// The customer's billing data, one line each, as the accountant needs it.
+const CLIENT_FIELDS = [["company", "Ragione sociale"], ["vat", "Partita IVA"], ["cf", "Codice fiscale"], ["address", "Indirizzo"], ["zip", "CAP"], ["city", "Città"], ["province", "Provincia"], ["country", "Paese"], ["sdi", "Codice destinatario (SDI)"], ["pec", "PEC"], ["email", "Email"], ["contact", "Referente"], ["notes", "Note per la fattura"]];
+const clientMissing = (c) => [!(c?.company || "").trim() && "ragione sociale", !(c?.vat || c?.cf || "").trim() && "partita IVA o codice fiscale", !(c?.address || "").trim() && "indirizzo", !(c?.sdi || c?.pec || "").trim() && "codice SDI o PEC"].filter(Boolean);
+
+// Jobs of one customer by id, as they are on the server (an edit not yet synced isn't here).
+function clientJobs(client, ids) {
+  const want = [...new Set((Array.isArray(ids) ? ids : []).map(String))].slice(0, 200);
+  const out = [];
+  for (const id of want) {
+    const r = ID_RE.test(id) && q.getRec.get("jobs", id), j = r && !r.deleted ? JSON.parse(r.data) : null;
+    if (!j || normName(j.client) !== normName(client)) return null;
+    out.push(j);
+  }
+  return out;
+}
+
+function invoiceMail(client, jobs, note) {
+  const L = ledgerTools(), c = clientRecord(client), miss = clientMissing(c);
+  jobs.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  const total = jobs.reduce((t, j) => t + L.billed(j), 0);
+  const detail = (j) => (j.billing === "hourly" ? `${String(Math.round((L.hours.get(j.id) || 0) * 100) / 100).replace(".", ",")} ore × ${L.money(j.clientRate)}` : "compenso fisso");
+  const who = (c?.company || "").trim() || client;
+  const subject = `Richiesta fattura · ${who} · ${L.money(total)}`;
+  const data = CLIENT_FIELDS.filter(([k]) => k !== "notes").map(([k, l]) => [l, String(c?.[k] || "").trim()]);
+  const text = [
+    `Richiesta di fattura da ${L.agency}`, "",
+    `Cliente: ${client}`, ...data.map(([l, v]) => `${l}: ${v || "—"}`), ...(c?.notes ? [`Note per la fattura: ${c.notes}`] : []),
+    ...(miss.length ? ["", `ATTENZIONE: mancano ${miss.join(", ")}.`] : []), "",
+    "LAVORI DA FATTURARE", ...jobs.map((j) => `- ${L.range(j)} · ${j.title || "Lavoro senza titolo"}${j.location ? ` · ${j.location}` : ""} · ${detail(j)}: ${L.money(L.billed(j))}`),
+    `Totale: ${L.money(total)}`, "", "Gli importi sono quelli registrati in Lumia, senza IVA né ritenute: applicale secondo il caso.",
+    ...(note ? ["", "NOTA", note] : []),
+  ].join("\n");
+  const html = mailBox(`Richiesta di fattura · ${L.agency}`, `Fattura per ${who}: ${L.money(total)}`,
+    `${note ? mpara(note) : ""}
+${miss.length ? `<p style="margin:0 0 10px;padding:8px 10px;background:#fff4e5;border-radius:6px;color:#8a4b00;font-size:14px">Mancano: ${escHtml(miss.join(", "))}.</p>` : ""}
+${mh2("Dati del cliente")}<table style="width:100%;border-collapse:collapse;font-size:14px">
+<tr><td ${MTD}>Cliente in Lumia</td><td ${MTD}><b>${escHtml(client)}</b></td></tr>
+${data.map(([l, v]) => `<tr><td ${MTD} width="40%">${escHtml(l)}</td><td ${MTD}>${v ? escHtml(v) : '<span style="color:#999">—</span>'}</td></tr>`).join("")}
+${c?.notes ? `<tr><td ${MTD}>Note per la fattura</td><td ${MTD}>${escHtml(c.notes).replace(/\n/g, "<br>")}</td></tr>` : ""}
+</table>
+${mh2("Lavori da fatturare")}<table style="width:100%;border-collapse:collapse;font-size:14px">
+<tr><th ${MTH}>Lavoro</th><th ${MTHN}>Importo</th></tr>
+${jobs.map((j) => `<tr><td ${MTD}>${escHtml(j.title || "Lavoro senza titolo")}<br><span style="color:#666;font-size:12px">${escHtml(L.range(j))}${j.location ? ` · ${escHtml(j.location)}` : ""} · ${escHtml(detail(j))}</span></td><td ${MTDN}>${escHtml(L.money(L.billed(j)))}</td></tr>`).join("")}
+<tr><td ${MTD}><b>Totale</b></td><td ${MTDN}><b>${escHtml(L.money(total))}</b></td></tr></table>`,
+    "Gli importi sono quelli registrati in Lumia, senza IVA né ritenute: applicale secondo il caso.");
+  return { subject, text, html, total, missing: miss };
+}
+
+// To the customer: what is still to pay and to whom, and what they have already paid.
+function customerMail(client, owe, paid, message) {
+  const L = ledgerTools(), c = clientRecord(client), bill = kvGet("billing", BILL_DEFAULT);
+  const METHOD = { "Bank transfer": "bonifico", Cash: "contanti", Card: "carta", Other: "altro" };
+  owe.sort((a, b) => (a.date || "").localeCompare(b.date || "")); paid.sort((a, b) => (b.clientPaidAt || "").localeCompare(a.clientPaidAt || ""));
+  const direct = (j) => j.clientPays === "models";
+  // What goes to whom for each job still to pay: the agency's part, and for jobs paid to the models directly, each model's fee.
+  const lines = owe.map((j) => {
+    const toAgency = L.billed(j), models = direct(j) ? (j.people || []).map(personRecord).filter((p) => p && p.role !== "technician").map((p) => ({ p, fee: j.modelPay?.[p.id] ?? null })) : [];
+    return { j, toAgency, models };
+  });
+  const agencyTotal = lines.reduce((t, x) => t + x.toAgency, 0);
+  const modelTotal = lines.reduce((t, x) => t + x.models.reduce((s, m) => s + (Number(m.fee) || 0), 0), 0);
+  const total = agencyTotal + modelTotal;
+  const hasAgencyCoords = !!(bill.iban || bill.other);
+  const problems = [];
+  if (agencyTotal > 0.004 && !hasAgencyCoords) problems.push("mancano le coordinate di pagamento dell'agenzia (Impostazioni)");
+  for (const x of lines) for (const m of x.models) {
+    if (m.fee == null) problems.push(`manca il compenso di ${m.p.name} per ${x.j.title || "un lavoro"}`);
+    if (!(m.p.iban || m.p.payOther)) problems.push(`mancano le coordinate di pagamento di ${m.p.name}`);
+  }
+  const hello = (c?.contact || "").trim() || (c?.company || "").trim() || client;
+  const subject = owe.length ? `${L.agency} · da pagare ${L.money(total)}` : `${L.agency} · riepilogo dei pagamenti`;
+  const agencyHow = [bill.holder && `Intestatario: ${bill.holder}`, bill.iban && `IBAN: ${bill.iban}`, bill.other].filter(Boolean);
+  const modelHow = (p) => [p.payHolder && `Intestatario: ${p.payHolder}`, p.iban && `IBAN: ${p.iban}`, p.payOther].filter(Boolean);
+  const paidOf = (j) => `${L.money(L.billed(j))}${j.clientPaidAt ? `, pagato il ${L.day(j.clientPaidAt)}` : ""}${j.clientPayMethod ? ` (${METHOD[j.clientPayMethod] || j.clientPayMethod})` : ""}`;
+  const text = [
+    `Gentile ${hello},`, "", ...(message ? [message, ""] : []),
+    ...(owe.length ? [`DA PAGARE: ${L.money(total)}`, ...lines.flatMap((x) => [
+      `- ${x.j.title || "Lavoro"} (${L.range(x.j)})`,
+      ...(x.toAgency > 0.004 ? [`    all'agenzia ${L.agency}: ${L.money(x.toAgency)}`] : []),
+      ...x.models.map((m) => `    direttamente a ${m.p.name}: ${m.fee == null ? "importo da concordare" : L.money(m.fee)}${modelHow(m.p).length ? ` (${modelHow(m.p).join(", ")})` : ""}`),
+    ]), "", ...(agencyTotal > 0.004 ? [`COME PAGARE L'AGENZIA (${L.money(agencyTotal)})`, ...agencyHow, ""] : [])] : []),
+    ...(paid.length ? ["PAGAMENTI GIÀ RICEVUTI", ...paid.map((j) => `- ${j.title || "Lavoro"} (${L.range(j)}): ${paidOf(j)}`), ""] : []),
+    "Per qualsiasi domanda rispondi a questa email.", "", L.agency,
+  ].join("\n");
+  const block = (rows) => `<p style="margin:4px 0 0;padding:10px 12px;background:#f6f6f4;border-radius:6px;font-size:14px;line-height:1.5">${rows.map(escHtml).join("<br>")}</p>`;
+  const html = mailBox(L.agency, owe.length ? `Da pagare: ${L.money(total)}` : "Riepilogo dei pagamenti",
+    `<p style="margin:0 0 10px">Gentile ${escHtml(hello)},</p>${message ? mpara(message) : ""}
+${owe.length ? mh2("Da pagare") + `<table style="width:100%;border-collapse:collapse;font-size:14px"><tr><th ${MTH}>Lavoro</th><th ${MTH}>A chi</th><th ${MTHN}>Importo</th></tr>
+${lines.map((x) => [
+  ...(x.toAgency > 0.004 ? [[`all'agenzia ${L.agency}`, L.money(x.toAgency)]] : []),
+  ...x.models.map((m) => [`direttamente a ${m.p.name}`, m.fee == null ? "da concordare" : L.money(m.fee)]),
+].map(([to, amt], i) => `<tr><td ${MTD}>${i ? "" : `${escHtml(x.j.title || "Lavoro")}<br><span style="color:#666;font-size:12px">${escHtml(L.range(x.j))}</span>`}</td><td ${MTD}>${escHtml(to)}</td><td ${MTDN}>${escHtml(amt)}</td></tr>`).join("")).join("")}
+<tr><td ${MTD} colspan="2"><b>Totale</b></td><td ${MTDN}><b>${escHtml(L.money(total))}</b></td></tr></table>
+${mh2("Come pagare")}${agencyTotal > 0.004 ? `<p style="margin:0">All'agenzia <b>${escHtml(L.agency)}</b>, ${escHtml(L.money(agencyTotal))}:</p>${block(agencyHow.length ? agencyHow : ["Coordinate da richiedere all'agenzia."])}` : ""}
+${lines.flatMap((x) => x.models.map((m) => `<p style="margin:12px 0 0">A <b>${escHtml(m.p.name)}</b>${m.fee == null ? "" : `, ${escHtml(L.money(m.fee))}`} per ${escHtml(x.j.title || "il lavoro")}:</p>${block(modelHow(m.p).length ? modelHow(m.p) : ["Coordinate da richiedere all'agenzia."])}`)).join("")}` : ""}
+${paid.length ? mh2("Pagamenti già ricevuti") + `<table style="width:100%;border-collapse:collapse;font-size:14px"><tr><th ${MTH}>Lavoro</th><th ${MTH}>Pagato il</th><th ${MTHN}>Importo</th></tr>
+${paid.map((j) => `<tr><td ${MTD}>${escHtml(j.title || "Lavoro")}<br><span style="color:#666;font-size:12px">${escHtml(L.range(j))}</span></td><td ${MTD}>${escHtml(L.day(j.clientPaidAt) || "—")}${j.clientPayMethod ? `<br><span style="color:#666;font-size:12px">${escHtml(METHOD[j.clientPayMethod] || j.clientPayMethod)}</span>` : ""}</td><td ${MTDN}>${escHtml(L.money(L.billed(j)))}</td></tr>`).join("")}
+<tr><td ${MTD} colspan="2"><b>Totale pagato</b></td><td ${MTDN}><b>${escHtml(L.money(paid.reduce((t, j) => t + L.billed(j), 0)))}</b></td></tr></table>` : ""}
+<p style="margin:22px 0 0">Per qualsiasi domanda rispondi a questa email.</p><p style="margin:8px 0 0">${escHtml(L.agency)}</p>`, "");
+  return { subject, text, html, total, problems };
+}
+
+const lastClientMail = new Map(); // a double click doesn't send the same email twice
+// Previews are shown in a frame from their own address: the app's own pages allow no inline styles, emails need them.
+const mailPreviews = new Map();
+function keepPreview(user, html) {
+  const now = Date.now();
+  for (const [k, v] of mailPreviews) if (v.exp < now) mailPreviews.delete(k);
+  while (mailPreviews.size >= 50) mailPreviews.delete(mailPreviews.keys().next().value);
+  const token = crypto.randomBytes(18).toString("base64url");
+  mailPreviews.set(token, { html, uid: user.id, exp: now + 10 * 60e3 });
+  return `/api/billing/preview/${token}`;
+}
+async function billingApi(req, res, user, p) {
+  if (user.role !== "admin") return fail(res, 403, "Solo gli amministratori.");
+  const pv = p.match(/^\/api\/billing\/preview\/([A-Za-z0-9_-]{24})$/);
+  if (pv && req.method === "GET") {
+    const v = mailPreviews.get(pv[1]);
+    if (!v || v.uid !== user.id || v.exp < Date.now()) return fail(res, 404, "Anteprima scaduta: aprila di nuovo.");
+    return send(res, 200, v.html, { "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "SAMEORIGIN",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'; sandbox" });
+  }
+  const state = () => ({ ...BILL_DEFAULT, ...kvGet("billing", BILL_DEFAULT), mail: mailReady(), from: mailReady() ? mailAddr(SMTP.from) : "" });
+  if (p === "/api/billing" && req.method === "GET") return send(res, 200, state());
+  if (p === "/api/billing" && req.method === "POST") {
+    const b = await readJson(req, 10_000);
+    const to = emailList(b.to, 5), bad = to.find((x) => !EMAIL_RE.test(x));
+    if (bad) return fail(res, 400, `Questo indirizzo email non sembra valido: ${bad}`);
+    if (to.length > 5) return fail(res, 400, "Al massimo 5 indirizzi per l'amministrazione.");
+    const iban = str(b.iban, 40).replace(/\s+/g, "").toUpperCase();
+    kvSet("billing", { to, holder: str(b.holder, 120).trim(), iban, other: str(b.other, 500).trim() });
+    writeAudit(user, "billing.edit", { info: { n: to.length } });
+    return send(res, 200, state());
+  }
+  if ((p === "/api/billing/invoice" || p === "/api/billing/customer") && req.method === "POST") {
+    const b = await readJson(req, 50_000), client = str(b.client, 120).trim(), preview = !!b.preview;
+    if (!client) return fail(res, 400, "Manca il cliente.");
+    const cfg = kvGet("billing", BILL_DEFAULT);
+    let mail, to;
+    if (p === "/api/billing/invoice") {
+      const jobs = clientJobs(client, b.jobs);
+      if (!jobs) return fail(res, 409, "Alcuni lavori non sono ancora sul server: aspetta che si sincronizzino e riprova.");
+      if (!jobs.length) return fail(res, 400, "Scegli almeno un lavoro da fatturare.");
+      mail = invoiceMail(client, jobs, str(b.note, 2000).trim()); to = cfg.to;
+      if (!preview && !to.length) return fail(res, 400, "Inserisci prima in Impostazioni l'indirizzo email dell'amministrazione.");
+    } else {
+      const owe = clientJobs(client, b.owe), paid = clientJobs(client, b.paid);
+      if (!owe || !paid) return fail(res, 409, "Alcuni lavori non sono ancora sul server: aspetta che si sincronizzino e riprova.");
+      if (!owe.length && !paid.length) return fail(res, 400, "Scegli almeno un lavoro da includere.");
+      to = emailList(b.to, 5);
+      const bad = to.find((x) => !EMAIL_RE.test(x));
+      if (!preview && bad) return fail(res, 400, `Questo indirizzo email non sembra valido: ${bad}`);
+      if (!preview && !to.length) return fail(res, 400, "Inserisci l'email del cliente.");
+      if (to.length > 5) return fail(res, 400, "Al massimo 5 indirizzi.");
+      mail = customerMail(client, owe, paid, str(b.message, 3000).trim());
+      if (!preview && mail.problems.some((x) => x.startsWith("mancano le coordinate di pagamento dell'agenzia"))) return fail(res, 400, "Inserisci prima in Impostazioni le coordinate di pagamento dell'agenzia.");
+    }
+    if (preview) return send(res, 200, { subject: mail.subject, url: keepPreview(user, mail.html), to, problems: mail.problems || [], missing: mail.missing || [] });
+    if (!mailReady()) return fail(res, 400, "Il server non ha ancora un account di posta per inviare email.");
+    const once = `${user.id} ${p} ${normName(client)}`;
+    if (Date.now() - (lastClientMail.get(once) || 0) < 10e3) return fail(res, 429, "Email appena inviata: aspetta qualche secondo prima di rimandarla.");
+    lastClientMail.set(once, Date.now());
+    if (lastClientMail.size > 500) lastClientMail.clear();
+    try { await smtpSend({ to, subject: mail.subject, text: mail.text, html: mail.html }); }
+    catch (e) { return fail(res, 502, e.message); }
+    writeAudit(user, p === "/api/billing/invoice" ? "mail.invoice" : "mail.customer", { info: { client, n: (b.jobs || b.owe || []).length, paid: (b.paid || []).length, total: num(mail.total) } });
+    return send(res, 200, { ok: true, to });
   }
   return fail(res, 404, "Non trovato.");
 }

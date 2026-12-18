@@ -80,8 +80,8 @@
   const meta = { get: async (k) => (await idb.get("meta", k))?.v, set: (k, v) => idb.put("meta", { k, v }) };
 
   // ---------- State ----------
-  const COLLS = ["people", "shifts", "payments", "receipts", "jobs", "places", "requests"];
-  const state = { people: [], shifts: [], payments: [], receipts: [], jobs: [], places: [], requests: [], settings: { currency: "EUR" } };
+  const COLLS = ["people", "shifts", "payments", "receipts", "jobs", "places", "requests", "clients"];
+  const state = { people: [], shifts: [], payments: [], receipts: [], jobs: [], places: [], requests: [], clients: [], settings: { currency: "EUR" } };
   const ui = { tab: "team", role: "all", q: "", hPerson: "", hMonth: isoMonth(), rStatus: "pending", rPerson: "", pPerson: "", rCat: "", qSel: new Set(), actPerson: "", actUser: "" };
   let me = null;
   let pendingKeys = new Set();        // records with changes not yet on the server
@@ -741,6 +741,191 @@
     }
   });
 
+  // ---------- Customers: billing data, invoices via the accountant, payment summaries ----------
+  const normName = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const clientRec = (name) => state.clients.find((c) => normName(c.name) === normName(name)) || null;
+  const EMAIL_OK = (x) => /^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[A-Za-z]{2,}$/.test(x);
+  const splitMails = (v) => String(v || "").split(/[\s,;]+/).filter(Boolean);
+  const clientMissing = (c) => [!(c?.company || "").trim() && "ragione sociale", !(c?.vat || c?.cf || "").trim() && "partita IVA o codice fiscale", !(c?.address || "").trim() && "indirizzo", !(c?.sdi || c?.pec || "").trim() && "codice SDI o PEC"].filter(Boolean);
+  // Settings: who issues the invoices, and where customers pay the agency (kept on the server, used by its emails).
+  let billState = null, billErr = "";
+  const billEl = document.createElement("section");
+  billEl.className = "panel wide"; billEl.id = "bill-panel";
+  function paintBill() {
+    const s = billState;
+    if (!s) { billEl.innerHTML = `<h2>Fatture e pagamenti dei clienti</h2><p class="muted">${billErr ? esc(billErr) : "Caricamento…"}</p>`; return; }
+    billEl.innerHTML = `<h2>Fatture e pagamenti dei clienti</h2>
+      <p>Da Agenzia, su ogni cliente: <b>Chiedi fattura</b> manda all'amministrazione i dati del cliente e i lavori da fatturare; <b>Email al cliente</b> gli manda cosa deve pagare, a chi, e i pagamenti già ricevuti.</p>
+      ${s.mail ? `<p class="hint">Le email partono da ${esc(s.from)}.</p>` : `<p class="ag-miss">Il server non ha ancora un account di posta da cui inviare (SMTP in lumia.env). Intanto puoi salvare questi dati e vedere l'anteprima delle email.</p>`}
+      <div class="field"><label for="bill-to">Email dell'amministrazione (chi fa le fatture)</label><input id="bill-to" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="amministrazione@esempio.it" value="${esc((s.to || []).join(", "))}"><span class="hint">Separati da una virgola, fino a 5.</span></div>
+      <fieldset class="terms"><legend>Dove i clienti pagano l'agenzia</legend>
+        <div class="grid2">
+          <div class="field"><label for="bill-holder">Intestatario</label><input id="bill-holder" maxlength="120" autocomplete="off" value="${esc(s.holder || "")}"></div>
+          <div class="field"><label for="bill-iban">IBAN</label><input id="bill-iban" class="mono" maxlength="42" autocapitalize="characters" spellcheck="false" autocomplete="off" value="${esc(ibanFmt(s.iban || ""))}"></div>
+        </div>
+        <div class="field"><label for="bill-other">Altre istruzioni</label><textarea id="bill-other" rows="2" maxlength="500" placeholder="Es.: indicare nella causale il numero di fattura">${esc(s.other || "")}</textarea></div>
+      </fieldset>
+      <div class="err" id="bill-err" hidden></div>
+      <div class="sheet-foot"><button class="btn primary" type="button" id="bill-save">Salva</button></div>`;
+  }
+  async function loadBilling() {
+    if (!isAdmin()) return billState;
+    try { billState = await api("/api/billing", { method: "GET" }); billErr = ""; }
+    catch (e) { billErr = e.status ? e.msg : "Connettiti a internet per vedere queste impostazioni."; }
+    if (!billEl.querySelector("input:focus, textarea:focus")) paintBill();
+    return billState;
+  }
+  billEl.addEventListener("click", async (e) => {
+    const b = e.target.closest("#bill-save"); if (!b || b.disabled) return;
+    const err = $("#bill-err"); showErr(err, "");
+    const to = splitMails($("#bill-to").value), bad = to.find((x) => !EMAIL_OK(x)), iban = $("#bill-iban").value.replace(/\s+/g, "").toUpperCase();
+    if (bad) { $("#bill-to").focus(); return showErr(err, `Questo indirizzo email non sembra valido: ${bad}`); }
+    if (to.length > 5) { $("#bill-to").focus(); return showErr(err, "Al massimo 5 indirizzi."); }
+    if (iban && !ibanOk(iban)) { $("#bill-iban").focus(); return showErr(err, "Questo IBAN non sembra corretto: controlla lettere e cifre."); }
+    b.disabled = true;
+    try {
+      billState = await api("/api/billing", { body: { to, holder: $("#bill-holder").value.trim(), iban, other: $("#bill-other").value.trim() } });
+      paintBill(); toast("Impostazioni salvate");
+    } catch (x) { showErr(err, x.msg || "Connettiti a internet per salvare."); b.disabled = false; }
+  });
+
+  // A customer's billing data (what the accountant needs for the invoice) and where to email them.
+  let clEditing = "";
+  const CL_FIELDS = ["company", "vat", "cf", "address", "zip", "city", "province", "country", "sdi", "pec", "email", "contact", "notes"];
+  function openClientInfo(name) {
+    if (!isAdmin() || !String(name || "").trim()) return;
+    clEditing = String(name).trim();
+    const c = clientRec(clEditing) || {};
+    $("#cl-name").textContent = clEditing;
+    for (const k of CL_FIELDS) $("#cl-" + k).value = c[k] || (k === "country" ? "Italia" : k === "company" ? clEditing : "");
+    showErr($("#cl-err"), "");
+    openSheet("#d-client"); $("#cl-company").focus();
+  }
+  $("#d-client form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const err = $("#cl-err"), v = Object.fromEntries(CL_FIELDS.map((k) => [k, $("#cl-" + k).value.trim()]));
+    v.vat = v.vat.replace(/\s+/g, "").toUpperCase(); v.cf = v.cf.replace(/\s+/g, "").toUpperCase(); v.sdi = v.sdi.replace(/\s+/g, "").toUpperCase(); v.province = v.province.toUpperCase();
+    const mails = splitMails(v.email), bad = [...mails, ...(v.pec ? [v.pec] : [])].find((x) => !EMAIL_OK(x));
+    if (bad) return showErr(err, `Questo indirizzo email non sembra valido: ${bad}`);
+    if (mails.length > 5) return showErr(err, "Al massimo 5 indirizzi email.");
+    v.email = mails.join(", ");
+    if (/^\d+$/.test(v.vat.replace(/^IT/, "")) && v.vat.replace(/^IT/, "").length !== 11) { $("#cl-vat").focus(); return showErr(err, "La partita IVA italiana ha 11 cifre."); }
+    if (v.cf && !/^([A-Z0-9]{16}|\d{11})$/.test(v.cf)) { $("#cl-cf").focus(); return showErr(err, "Il codice fiscale ha 16 caratteri (11 cifre per le aziende)."); }
+    if (v.sdi && !/^[A-Z0-9]{6,7}$/.test(v.sdi)) { $("#cl-sdi").focus(); return showErr(err, "Il codice destinatario SDI ha 7 caratteri (6 per la pubblica amministrazione)."); }
+    attempt(e.currentTarget, err, async () => {
+      const prev = clientRec(clEditing);
+      await save("clients", { ...(prev || {}), ...v, name: prev?.name || clEditing });
+      $("#d-client").close(); toast("Dati del cliente salvati");
+      if ($("#d-invoice").open) paintInvoice();
+      if ($("#d-cmail").open) { if (!$("#cm-to").value.trim()) $("#cm-to").value = v.email; paintCmail(); }
+    });
+  });
+
+  // Preview of an email the server would send, in a sandboxed frame.
+  async function mailPreview(path, body, frame, err) {
+    showErr(err, "");
+    try {
+      const r = await api(path, { body: { ...body, preview: true } });
+      frame.hidden = false; frame.src = at(r.url);
+      return r;
+    } catch (x) { showErr(err, x.msg || "Connettiti a internet per vedere l'anteprima."); return null; }
+  }
+
+  // To the accountant: this customer's data and the jobs to invoice.
+  let ivClient = "";
+  const clientJobsOf = (name) => state.jobs.filter((j) => normName(j.client) === normName(name));
+  async function openInvoice(name) {
+    if (!isAdmin()) return;
+    ivClient = String(name || "").trim();
+    const list = clientJobsOf(ivClient).filter((j) => invOf(j) !== "paid" && !j.archived && !noAmount(j)).sort((a, b) => byStart(a, b));
+    $("#iv-who").textContent = ivClient;
+    $("#iv-jobs").innerHTML = list.length ? list.map((j) => `<label class="kp-job"><input type="checkbox" value="${j.id}" ${jobDone(j) && invOf(j) === "not invoiced" ? "checked" : ""}><span class="nm">${esc(j.title || jobName(j))}<span class="sub">${jobRange(j)}${jobDone(j) ? "" : " · non concluso"} · ${invOf(j) === "invoiced" ? "già fatturato" : "non fatturato"}${j.invoiceAskedAt ? ` · chiesta il ${fmtShort(isoDay(new Date(j.invoiceAskedAt)))}` : ""}</span></span><span class="mono">${money(jobMoney(j).billed)}</span></label>`).join("")
+      : `<p class="muted">Nessun lavoro da fatturare: servono lavori non pagati con l'importo del cliente.</p>`;
+    $("#iv-note").value = ""; $("#iv-mark").checked = true; $("#iv-prev").hidden = true; $("#iv-prev").removeAttribute("src");
+    showErr($("#iv-err"), "");
+    paintInvoice();
+    openSheet("#d-invoice");
+    await loadBilling(); paintInvoice();
+  }
+  const ivPicked = () => $$("#iv-jobs input:checked").map((i) => i.value);
+  function paintInvoice() {
+    const c = clientRec(ivClient), miss = clientMissing(c), sel = ivPicked().map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean);
+    $("#iv-data").innerHTML = `<div class="cl-sum"><div>${c ? `<b>${esc(c.company || ivClient)}</b>${[c.vat && "P.IVA " + c.vat, c.cf && c.cf !== c.vat && "C.F. " + c.cf].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")}${[c.address, [c.zip, c.city, c.province && `(${c.province})`].filter(Boolean).join(" ")].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")}${c.sdi || c.pec ? `<span>${esc([c.sdi && "SDI " + c.sdi, c.pec && "PEC " + c.pec].filter(Boolean).join(" · "))}</span>` : ""}` : `<span class="muted">Nessun dato di fatturazione per questo cliente.</span>`}</div>
+      <button class="btn sm" type="button" data-act="client-info" data-client="${esc(ivClient)}">${c ? "Modifica dati" : "Inserisci dati"}</button></div>
+      ${miss.length ? `<p class="ag-miss">Mancano: ${esc(miss.join(", "))}. Puoi inviare lo stesso, ma l'amministrazione dovrà chiederli.</p>` : ""}`;
+    $("#iv-total").textContent = sel.length ? `${sel.length} ${sel.length === 1 ? "lavoro" : "lavori"} · totale ${money(sel.reduce((t, j) => t + jobMoney(j).billed, 0))}` : "Nessun lavoro scelto";
+    const s = billState;
+    $("#iv-to").innerHTML = !s ? "" : s.to?.length ? `Va a: <b>${esc(s.to.join(", "))}</b>` : `<span class="neg">Manca l'email dell'amministrazione: inseriscila in Impostazioni → Fatture e pagamenti dei clienti.</span>`;
+    $("#iv-send").disabled = !sel.length;
+  }
+  $("#iv-jobs").addEventListener("change", paintInvoice);
+  $("#iv-preview").addEventListener("click", () => { if (ivPicked().length) mailPreview("/api/billing/invoice", { client: ivClient, jobs: ivPicked(), note: $("#iv-note").value.trim() }, $("#iv-prev"), $("#iv-err")); else showErr($("#iv-err"), "Scegli almeno un lavoro."); });
+  $("#d-invoice form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const err = $("#iv-err"), ids = ivPicked();
+    if (!ids.length) return showErr(err, "Scegli almeno un lavoro da fatturare.");
+    if (pendingKeys.size) { kickSync(); return showErr(err, "Ci sono modifiche non ancora sincronizzate: aspetta un momento e riprova."); }
+    attempt(e.currentTarget, err, async () => {
+      const r = await api("/api/billing/invoice", { body: { client: ivClient, jobs: ids, note: $("#iv-note").value.trim() } });
+      const sentAt = Date.now(), mark = $("#iv-mark").checked;
+      await saveMany("jobs", ids.map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean).map((j) => ({ ...j, invoiceAskedAt: sentAt, ...(mark && invOf(j) === "not invoiced" ? { invoiceStatus: "invoiced" } : {}) })));
+      $("#d-invoice").close(); toast(`Richiesta di fattura inviata a ${r.to.join(", ")}`);
+    });
+  });
+
+  // To the customer: what is still to pay (and to whom) and what they already paid.
+  let cmClient = "";
+  const owesSomething = (j) => !noAmount(j) || (j.clientPays === "models" && crewOf(j).some((id) => isModel(state.people.find((p) => p.id === id))));
+  async function openCmail(name) {
+    if (!isAdmin()) return;
+    cmClient = String(name || "").trim();
+    const jobs = clientJobsOf(cmClient), c = clientRec(cmClient), since = isoDay(new Date(Date.now() - 90 * 864e5));
+    const owe = jobs.filter((j) => invOf(j) !== "paid" && !j.archived && jobDone(j) && owesSomething(j)).sort((a, b) => byStart(a, b));
+    const paid = jobs.filter((j) => invOf(j) === "paid").sort((a, b) => (b.clientPaidAt || "").localeCompare(a.clientPaidAt || ""));
+    $("#cm-who").textContent = cmClient;
+    $("#cm-to").value = c?.email || "";
+    $("#cm-msg").value = "";
+    const row = (j, on, sub) => `<label class="kp-job"><input type="checkbox" value="${j.id}" ${on ? "checked" : ""}><span class="nm">${esc(j.title || jobName(j))}<span class="sub">${sub}</span></span><span class="mono">${noAmount(j) ? "" : money(jobMoney(j).billed)}</span></label>`;
+    $("#cm-owe").innerHTML = owe.length ? owe.map((j) => row(j, true, `${jobRange(j)}${j.clientPays === "models" ? " · paga direttamente i modelli" : ""}`)).join("") : `<p class="muted">Niente da pagare.</p>`;
+    $("#cm-paid").innerHTML = paid.length ? paid.map((j) => row(j, (j.clientPaidAt || "") >= since, `${jobRange(j)} · pagato ${j.clientPaidAt ? "il " + fmtShort(j.clientPaidAt) : ""}${j.clientPayMethod ? " · " + esc(methodLabel(j.clientPayMethod).toLowerCase()) : ""}`)).join("") : `<p class="muted">Nessun pagamento ricevuto.</p>`;
+    $("#cm-prev").hidden = true; $("#cm-prev").removeAttribute("src");
+    showErr($("#cm-err"), "");
+    paintCmail();
+    openSheet("#d-cmail");
+    await loadBilling(); paintCmail();
+  }
+  const cmPicked = (sel) => $$(sel + " input:checked").map((i) => i.value);
+  function paintCmail() {
+    const owe = cmPicked("#cm-owe").map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean), warn = [];
+    const s = billState, toAgency = owe.some((j) => !noAmount(j));
+    if (s && toAgency && !(s.iban || s.other)) warn.push("mancano le coordinate di pagamento dell'agenzia: inseriscile in Impostazioni → Fatture e pagamenti dei clienti");
+    for (const j of owe.filter((x) => x.clientPays === "models")) for (const pid of crewOf(j)) {
+      const p = state.people.find((x) => x.id === pid); if (!isModel(p)) continue;
+      if (jobFee(j, pid) === null) warn.push(`manca il compenso di ${p.name} per ${j.title || jobName(j)}`);
+      if (!((p.iban || "").trim() || (p.payOther || "").trim())) warn.push(`mancano le coordinate di pagamento di ${p.name}`);
+    }
+    $("#cm-warn").innerHTML = warn.length ? `<p class="ag-miss">${esc([...new Set(warn)].join("; "))}.</p>` : "";
+    $("#cm-send").disabled = !(owe.length || cmPicked("#cm-paid").length);
+  }
+  $("#cm-owe").addEventListener("change", paintCmail); $("#cm-paid").addEventListener("change", paintCmail);
+  const cmBody = () => ({ client: cmClient, to: splitMails($("#cm-to").value), owe: cmPicked("#cm-owe"), paid: cmPicked("#cm-paid"), message: $("#cm-msg").value.trim() });
+  $("#cm-preview").addEventListener("click", () => { const b = cmBody(); if (b.owe.length || b.paid.length) mailPreview("/api/billing/customer", b, $("#cm-prev"), $("#cm-err")); else showErr($("#cm-err"), "Scegli almeno un lavoro."); });
+  $("#d-cmail form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const err = $("#cm-err"), b = cmBody(), bad = b.to.find((x) => !EMAIL_OK(x));
+    if (!b.to.length) { $("#cm-to").focus(); return showErr(err, "Inserisci l'email del cliente."); }
+    if (bad) { $("#cm-to").focus(); return showErr(err, `Questo indirizzo email non sembra valido: ${bad}`); }
+    if (b.to.length > 5) { $("#cm-to").focus(); return showErr(err, "Al massimo 5 indirizzi."); }
+    if (!b.owe.length && !b.paid.length) return showErr(err, "Scegli almeno un lavoro.");
+    if (pendingKeys.size) { kickSync(); return showErr(err, "Ci sono modifiche non ancora sincronizzate: aspetta un momento e riprova."); }
+    attempt(e.currentTarget, err, async () => {
+      const r = await api("/api/billing/customer", { body: b });
+      const c = clientRec(cmClient);
+      if (!c?.email) await save("clients", { ...(c || { name: cmClient, company: cmClient, country: "Italia" }), email: b.to.join(", ") });
+      $("#d-cmail").close(); toast(`Email inviata a ${r.to.join(", ")}`);
+    });
+  });
+
   // The client paid us: for one job, or several at once (one bank transfer for all).
   let kpJobs = [];
   function openClientPaid(ids) {
@@ -790,7 +975,7 @@
       : isIOS ? `<p>Su iPhone o iPad: in Safari tocca <b>Condividi</b>, poi <b>Aggiungi alla schermata Home</b>. Si aprirà come un'app e funzionerà anche senza campo.</p>`
       : `<p>In Chrome o Edge usa l'icona di installazione nella barra degli indirizzi, oppure dal menu <b>Installa app</b> / <b>Aggiungi a schermata Home</b>. Su iPhone usa <b>Condividi → Aggiungi alla schermata Home</b> in Safari.</p>`;
     const ag = document.activeElement?.id === "agency" ? document.activeElement : null;
-    const remFocus = remEl.contains(document.activeElement) ? document.activeElement : null;
+    const remFocus = remEl.contains(document.activeElement) ? document.activeElement : billEl.contains(document.activeElement) ? document.activeElement : null;
     const agencyDraft = ag ? [ag.value, ag.selectionStart ?? ag.value.length] : null; // keep typing across a background redraw
     el.innerHTML = `
       <section class="panel">
@@ -843,9 +1028,12 @@
           </div></div>`).join("")}</div>
       </section>
       <div id="rem-slot"></div>
+      <div id="bill-slot"></div>
       ${placesPanel()}
       <section class="panel wide" id="activity">${activityShell()}</section>` : ""}`;
-    if ($("#rem-slot")) { $("#rem-slot").replaceWith(remEl); if (!remEl.firstChild) paintRem(); remFocus?.focus(); }
+    if ($("#rem-slot")) { $("#rem-slot").replaceWith(remEl); if (!remEl.firstChild) paintRem(); }
+    if ($("#bill-slot")) { $("#bill-slot").replaceWith(billEl); if (!billEl.firstChild) paintBill(); }
+    remFocus?.focus();
     $("#install-btn")?.addEventListener("click", async () => { installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; renderSettings(); });
     $("#currency")?.addEventListener("change", (e) => save("settings", { ...state.settings, id: "main", currency: e.target.value }).then(() => toast("Valuta salvata")));
     if (agencyDraft && $("#agency")) { const a = $("#agency"); a.value = agencyDraft[0]; a.focus(); a.setSelectionRange(agencyDraft[1], agencyDraft[1]); }
@@ -1983,6 +2171,12 @@ ${docCss()}
       "request.cancel": `ha annullato la richiesta ${esc(i.title || "")}`,
       "request.accept": `ha accettato la richiesta ${esc(i.title || "")}${i.client ? " di " + esc(i.client) : ""}`,
       "request.decline": `ha rifiutato la richiesta ${esc(i.title || "")}${i.client ? " di " + esc(i.client) : ""}`,
+      "client.add": `ha inserito i dati di fatturazione di ${esc(i.name || "un cliente")}`,
+      "client.edit": `ha aggiornato i dati di fatturazione di ${esc(i.name || "un cliente")}`,
+      "client.delete": `ha eliminato i dati di fatturazione di ${esc(i.name || "un cliente")}`,
+      "billing.edit": "ha aggiornato le impostazioni di fatture e pagamenti dei clienti",
+      "mail.invoice": `ha chiesto all'amministrazione la fattura per ${esc(i.client || "un cliente")} (${i.n} ${i.n === 1 ? "lavoro" : "lavori"}, <span class="mono">${money(i.total)}</span>)`,
+      "mail.customer": `ha inviato a ${esc(i.client || "un cliente")} il riepilogo dei pagamenti${i.n ? ` (da pagare <span class="mono">${money(i.total)}</span>)` : ""}`,
       "reminders.edit": i.on ? `ha impostato il promemoria settimanale via email (${i.n} ${i.n === 1 ? "indirizzo" : "indirizzi"})` : "ha spento il promemoria settimanale via email",
       "account.add": `ha creato un accesso ${i.role === "admin" ? "amministratore" : "collaboratore"} per ${T}`,
       "account.link": `ha collegato l'accesso di ${T} a ${P}`,
@@ -2329,6 +2523,16 @@ ${docCss()}
     for (const r of rows.values()) for (const [f] of AG_COLS) r[f] = round2(r[f]);
     return [...rows.values()];
   }
+  // Billing data, invoice request and email for one customer of the Agenzia list.
+  function clientActs(c) {
+    if (!(c.jobs.some((x) => (x.j.client || "").trim()))) return "";
+    const name = esc(c.jobs.find((x) => (x.j.client || "").trim()).j.client.trim()), rec = clientRec(c.name), miss = clientMissing(rec);
+    const toInv = c.jobs.filter((x) => !x.paid && x.done && !x.j.archived && !noAmount(x.j) && invOf(x.j) === "not invoiced").length;
+    return `<div class="client-acts">
+      <button class="btn quiet sm ${rec && !miss.length ? "" : "warn"}" type="button" data-act="client-info" data-client="${name}">${rec ? (miss.length ? "Dati di fatturazione incompleti" : "Dati di fatturazione") : "Aggiungi dati di fatturazione"}</button>
+      <button class="btn sm" type="button" data-act="client-invoice" data-client="${name}">Chiedi fattura${toInv ? ` (${toInv})` : ""}</button>
+      <button class="btn sm" type="button" data-act="client-mail" data-client="${name}">Email al cliente</button></div>`;
+  }
   function renderAgency(bal) {
     if (!isAdmin()) return;
     let due = 0, toInv = 0, nToInv = 0, ahead = 0, nAhead = 0, noAmt = 0, crew = 0, nCrew = 0;
@@ -2365,7 +2569,7 @@ ${docCss()}
           <div><span class="k">Ci deve</span><span class="v ${c.due > 0.004 ? "owed" : "zero"}">${money(c.due)}</span></div>
           <div><span class="k">Ci ha pagato</span><span class="v">${money(c.got)}</span></div>
           <div><span class="k">Noi alla squadra</span><span class="v">${money(c.crew)}</span></div>
-        </div><div class="cjobs">${jobs.map(row).join("")}</div></article>`;
+        </div>${clientActs(c)}<div class="cjobs">${jobs.map(row).join("")}</div></article>`;
     }).join("")}</div>` : state.jobs.length ? empty("Niente da incassare", "Tutti i lavori conclusi sono stati pagati dai clienti.") : empty("Ancora nessun lavoro", "Aggiungi un lavoro e indica quanto paga il cliente: qui vedrai quanto ti deve.", "job-add", "Nuovo lavoro");
   }
   let agRows = [], agHit = null;
@@ -2467,7 +2671,8 @@ ${docCss()}
     const st = invOf(j);
     $("#jd-body").innerHTML = `
       <dl class="kv">
-        <dt>Cliente</dt><dd>${esc(j.client || "—")}</dd>
+        <dt>Cliente</dt><dd>${esc(j.client || "—")}${a && (j.client || "").trim() ? ` · <button class="linkish" type="button" data-act="client-info" data-client="${esc(j.client.trim())}">${clientRec(j.client) ? "dati di fatturazione" : "aggiungi dati di fatturazione"}</button>` : ""}</dd>
+        ${a && j.clientPays === "models" ? `<dt>Modelli</dt><dd>Il cliente li paga direttamente</dd>` : ""}
         <dt>Quando</dt><dd>${jobRange(j)}${jobOn(j, isoDay()) ? ` <span class="pill inv">Oggi</span>` : ""}</dd>
         <dt>Orario</dt><dd class="mono">${j.call ? esc(j.call) + (j.wrap ? "–" + esc(j.wrap) : "") : "—"}</dd>
         <dt>Posizione</dt><dd>${esc(j.location || "—")}</dd>
@@ -2563,6 +2768,7 @@ ${docCss()}
     const amt = j.billing === "hourly" ? j.clientRate : j.fee;
     $("#jf-amount").value = amt ? amt : "";
     $("#jf-inv").value = invOf(j);
+    $("#jf-cpays").value = j.clientPays === "models" ? "models" : "agency";
     $("#jf-clients").innerHTML = [...new Set(state.jobs.map((x) => (x.client || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, locale)).map((c) => `<option value="${esc(c)}"></option>`).join("");
     jfPay = new Map(Object.entries(j.modelPay || {}).map(([k, v]) => [k, v == null ? "" : String(v)]));
     $("#jf-new").value = "";
@@ -2646,7 +2852,7 @@ ${docCss()}
       const billing = $("#jf-billing").value === "hourly" ? "hourly" : "flat";
       const rec = await save("jobs", {
         ...(prev || {}), client, title, date, endDate: end > date ? end : "", call: $("#jf-call").value, wrap: $("#jf-wrap").value, location: $("#jf-loc").value.trim(),
-        notes: $("#jf-notes").value.trim(), payNote: $("#jf-paynote").value.trim(), people: [...pickedPeople()], modelPay, billing, noModel: $("#jf-nomodel").checked,
+        notes: $("#jf-notes").value.trim(), payNote: $("#jf-paynote").value.trim(), people: [...pickedPeople()], modelPay, billing, noModel: $("#jf-nomodel").checked, clientPays: $("#jf-cpays").value === "models" ? "models" : "agency",
         fee: billing === "flat" ? round2(amt) : Number(prev?.fee) || 0, clientRate: billing === "hourly" ? round2(amt) : Number(prev?.clientRate) || 0,
         invoiceStatus: $("#jf-inv").value, clientPaidAt: $("#jf-inv").value === "paid" ? prev?.clientPaidAt || isoDay() : "",
         clientPayMethod: $("#jf-inv").value === "paid" ? prev?.clientPayMethod || "" : "", clientPayNote: $("#jf-inv").value === "paid" ? prev?.clientPayNote || "" : "",
@@ -2820,6 +3026,9 @@ ${docCss()}
         return save("jobs", { ...j, invoiceStatus: t.dataset.v, clientPaidAt: "", clientPayMethod: "", clientPayNote: "" }).then(() => toast(`Segnato come ${INV[t.dataset.v].toLowerCase()}`));
       }
       case "client-paid-all": return openClientPaid((t.dataset.ids || "").split(",").filter(Boolean));
+      case "client-info": return openClientInfo(t.dataset.client);
+      case "client-invoice": return openInvoice(t.dataset.client);
+      case "client-mail": return openCmail(t.dataset.client);
       case "job-pay": return openPay(t.dataset.person, id);
       case "req-accept": {
         const r = state.requests.find((x) => x.id === id); if (!r || !isAdmin()) return;
@@ -3200,7 +3409,7 @@ ${docCss()}
     ui.tab = TABS.includes(h) ? h : isAdmin() ? "calendar" : staffMe() ? "me" : "team";
     $$(".nav a, .gear").forEach((a) => (a.dataset.tab === ui.tab || (a.dataset.tab === "team" && ui.tab === "me") ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
     $$("[data-view]").forEach((v) => (v.hidden = v.dataset.view !== ui.tab));
-    if (ui.tab === "settings") { act.loaded = false; loadAccounts(); loadReminders(); }
+    if (ui.tab === "settings") { act.loaded = false; loadAccounts(); loadReminders(); loadBilling(); }
     render();
     window.scrollTo(0, 0);
   }

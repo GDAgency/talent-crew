@@ -536,6 +536,7 @@
         <div class="field"><label for="jf-billing">Il cliente paga</label><select id="jf-billing"><option value="flat">Un compenso fisso</option><option value="hourly">Per ora lavorata</option></select></div>
         <div class="field"><label for="jf-amount" id="jf-amount-lbl">Compenso</label><input id="jf-amount" class="money-in" type="number" min="0" step="0.01" inputmode="decimal"></div>
       </div>
+      <div class="field"><label for="jf-cpays">I modelli li paga</label><select id="jf-cpays"><option value="agency">L'agenzia (il cliente paga tutto all'agenzia)</option><option value="models">Il cliente, direttamente ai modelli</option></select><span class="hint">Serve per l'email al cliente: gli dice a chi pagare. Le coordinate dei modelli vengono dalla loro scheda.</span></div>
       <div class="field"><label for="jf-inv">Fattura</label><select id="jf-inv"><option value="not invoiced">Non fatturato</option><option value="invoiced">Fatturato</option><option value="paid">Pagato</option></select></div>
       </fieldset>
       <div class="field"><label for="jf-notes">Note</label><textarea id="jf-notes" rows="3" placeholder="Guardaroba, parcheggio, a chi chiedere sul set"></textarea></div>
@@ -560,6 +561,74 @@
       <p class="hint">Le vedono solo l'ufficio e la persona stessa.</p>
       <div class="err" id="co-err" hidden></div>
       <div class="sheet-foot"><button class="btn" type="button" data-close>Annulla</button><button class="btn primary" type="submit">Salva coordinate</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="d-client">
+  <form class="sheet-form" novalidate>
+    <div class="sheet-head"><h3>Dati di fatturazione</h3><button class="x" type="button" data-close aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <p class="hint">Cliente: <b id="cl-name"></b>. Servono all'amministrazione per la fattura.</p>
+      <div class="field"><label for="cl-company">Ragione sociale</label><input id="cl-company" maxlength="160" autocomplete="off"></div>
+      <div class="grid2">
+        <div class="field"><label for="cl-vat">Partita IVA</label><input id="cl-vat" class="mono" maxlength="20" autocapitalize="characters" spellcheck="false" autocomplete="off"></div>
+        <div class="field"><label for="cl-cf">Codice fiscale</label><input id="cl-cf" class="mono" maxlength="20" autocapitalize="characters" spellcheck="false" autocomplete="off"></div>
+      </div>
+      <div class="field"><label for="cl-address">Indirizzo</label><input id="cl-address" maxlength="200" autocomplete="off" placeholder="Via Roma 1"></div>
+      <div class="grid3">
+        <div class="field"><label for="cl-city">Città</label><input id="cl-city" maxlength="80" autocomplete="off"></div>
+        <div class="field"><label for="cl-zip">CAP</label><input id="cl-zip" maxlength="12" inputmode="numeric" autocomplete="off"></div>
+        <div class="field"><label for="cl-province">Provincia</label><input id="cl-province" maxlength="4" autocapitalize="characters" autocomplete="off" placeholder="MI"></div>
+      </div>
+      <div class="field"><label for="cl-country">Paese</label><input id="cl-country" maxlength="60" autocomplete="off"></div>
+      <div class="grid2">
+        <div class="field"><label for="cl-sdi">Codice destinatario (SDI)</label><input id="cl-sdi" class="mono" maxlength="7" autocapitalize="characters" spellcheck="false" autocomplete="off" placeholder="0000000"></div>
+        <div class="field"><label for="cl-pec">PEC</label><input id="cl-pec" maxlength="120" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off"></div>
+      </div>
+      <div class="field"><label for="cl-email">Email per i pagamenti</label><input id="cl-email" maxlength="300" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="amministrazione@cliente.it"><span class="hint">Dove arriva l'«Email al cliente». Più indirizzi separati da una virgola.</span></div>
+      <div class="field"><label for="cl-contact">Referente</label><input id="cl-contact" maxlength="120" autocomplete="off" placeholder="Nome di chi riceve l'email"></div>
+      <div class="field"><label for="cl-notes">Note per la fattura</label><textarea id="cl-notes" rows="2" maxlength="1000" placeholder="Es.: indicare il numero d'ordine 4500123"></textarea></div>
+      <div class="err" id="cl-err" hidden></div>
+      <div class="sheet-foot"><button class="btn" type="button" data-close>Annulla</button><button class="btn primary" type="submit">Salva</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="d-invoice">
+  <form class="sheet-form" novalidate>
+    <div class="sheet-head"><h3>Chiedi la fattura all'amministrazione</h3><button class="x" type="button" data-close aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <p class="hint">Cliente: <b id="iv-who"></b></p>
+      <div id="iv-data"></div>
+      <span class="lbl">Lavori da fatturare</span>
+      <div class="kp-jobs" id="iv-jobs"></div>
+      <div class="calc" id="iv-total"></div>
+      <div class="field"><label for="iv-note">Nota per l'amministrazione</label><textarea id="iv-note" rows="2" maxlength="2000" placeholder="Es.: fattura con split payment, scadenza 30 giorni"></textarea></div>
+      <label class="check"><input type="checkbox" id="iv-mark" checked><span>Segna i lavori come «Fatturato»</span></label>
+      <p class="hint" id="iv-to"></p>
+      <iframe id="iv-prev" class="mail-prev" sandbox="" title="Anteprima dell'email" hidden></iframe>
+      <div class="err" id="iv-err" hidden></div>
+      <div class="sheet-foot"><button class="btn" type="button" id="iv-preview">Anteprima</button><button class="btn primary" type="submit" id="iv-send">Invia all'amministrazione</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="d-cmail">
+  <form class="sheet-form" novalidate>
+    <div class="sheet-head"><h3>Email al cliente</h3><button class="x" type="button" data-close aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <p class="hint">Cliente: <b id="cm-who"></b>. Gli dice cosa deve pagare e a chi, e quali pagamenti abbiamo già ricevuto.</p>
+      <div class="field"><label for="cm-to">A</label><input id="cm-to" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="amministrazione@cliente.it"></div>
+      <div class="field"><label for="cm-msg">Messaggio</label><textarea id="cm-msg" rows="3" maxlength="3000" placeholder="Facoltativo. Es.: ecco il riepilogo dei lavori di novembre."></textarea></div>
+      <span class="lbl">Da pagare</span>
+      <div class="kp-jobs" id="cm-owe"></div>
+      <span class="lbl">Pagamenti già ricevuti</span>
+      <div class="kp-jobs" id="cm-paid"></div>
+      <div id="cm-warn"></div>
+      <iframe id="cm-prev" class="mail-prev" sandbox="" title="Anteprima dell'email" hidden></iframe>
+      <div class="err" id="cm-err" hidden></div>
+      <div class="sheet-foot"><button class="btn" type="button" id="cm-preview">Anteprima</button><button class="btn primary" type="submit" id="cm-send">Invia al cliente</button></div>
     </div>
   </form>
 </dialog>

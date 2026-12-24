@@ -614,8 +614,15 @@ dialog::backdrop { background: var(--scrim); }
 .kp-job .sub { display: block; font-weight: 400; font-size: var(--t-sm); color: var(--muted); }
 .kp-job .mono { white-space: nowrap; }
 .kp-job:has(input:checked) { border-color: var(--accent); background: var(--accent-wash); }
-#rem-panel .check { margin: 4px 0; }
+#rem-panel .check, #prm-panel .check { margin: 4px 0; }
 #rem-panel .sheet-foot { margin-top: 4px; }
+#mail-panel .ag-miss, #rem-panel .ag-miss, #prm-panel .ag-miss, #bill-panel .ag-miss { margin: 0; color: var(--owed); }
+.panel code { font-family: var(--f-mono); font-size: .95em; color: var(--ink-2); }
+.prm-next { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.prm-next h3 { margin: 0; font-size: var(--t-sm); font-weight: 700; } .prm-next h4 { margin: 4px 0 0; }
+.prm-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.prm-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.prm-list b { overflow-wrap: anywhere; } .prm-list small { display: block; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; } .prm-list .mono, .prm-list .pill { white-space: nowrap; flex: none; }
 .paycoords { font-size: var(--t-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .paycoords .eyebrow { display: block; margin-bottom: 2px; }
 .paycoords .btn { margin-top: 6px; }

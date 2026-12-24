@@ -331,6 +331,11 @@ function redactFor(user, c, data) {
     // Of what the models are paid for the job, only their own.
     const fee = user.person_id ? out.modelPay?.[user.person_id] : undefined;
     if (fee === undefined) delete out.modelPay; else out.modelPay = { [user.person_id]: fee };
+    // Their own side of how it's paid, so their page shows the same balance as the office:
+    // ticked as already paid, or paid by the customer directly.
+    const mark = user.person_id ? data.crewPaid?.[user.person_id] : undefined;
+    if (mark) out.crewPaid = { [user.person_id]: mark };
+    if (user.person_id && data.clientPays === "models" && (data.people || []).includes(user.person_id)) out.clientPays = "models";
     return out;
   }
   if (c === "people" && !ownsPerson(user, data.id)) {
@@ -339,6 +344,33 @@ function redactFor(user, c, data) {
     return out;
   }
   return data;
+}
+
+// Every device draws what others saved, so one value of the wrong type (a number where a date
+// should be) would break everyone's screens. Known fields must have the type the app writes;
+// empty is always fine. Mirrors tidy() in the app.
+const DAY_FIELDS = new Set(["date", "endDate", "reimbursedAt", "clientPaidAt", "archivedAt"]);
+const TEXT_FIELDS = new Set(["name", "role", "speciality", "phone", "location", "payType", ...Object.keys(PAY_COORDS), "personId", "jobId", "requestId", "userId",
+  "job", "start", "end", "approval", "approvalNote", "method", "note", "category", "description", "status", "photoType",
+  "client", "title", "call", "wrap", "notes", "payNote", "billing", "invoiceStatus", "clientPayMethod", "clientPayNote", "clientPays",
+  "clientName", "contact", "reply", "company", "vat", "cf", "address", "zip", "city", "province", "country", "sdi", "pec", "email",
+  "currency", "agencyName", "agencyAddress", "appServer"]);
+const NUM_FIELDS = new Set(["rate", "dayRate", "halfDayRate", "halfDayUnder", "otAfter", "otMult", "hours", "amount", "receiptsAmount", "fee", "clientRate", "locationAt", "createdAt", "models", "technicians"]);
+const LIST_FIELDS = new Set(["people", "receiptIds"]);
+const isMap = (v) => typeof v === "object" && !Array.isArray(v);
+const isNum = (v) => (typeof v === "number" || typeof v === "string") && Number.isFinite(Number(v));
+function validFields(data) {
+  return Object.entries(data).every(([k, v]) => {
+    if (v === null || v === undefined || v === "") return true;
+    if (DAY_FIELDS.has(k)) return typeof v === "string" && ISO_DAY.test(v);
+    if (k === "currency") return typeof v === "string" && /^[A-Z]{3}$/.test(v);
+    if (TEXT_FIELDS.has(k)) return typeof v === "string";
+    if (NUM_FIELDS.has(k)) return isNum(v);
+    if (LIST_FIELDS.has(k)) return Array.isArray(v) && v.every((x) => typeof x === "string");
+    if (k === "modelPay") return isMap(v) && Object.values(v).every((x) => x === null || isNum(x));
+    if (k === "crewPaid" || k === "crewInvoice") return isMap(v) && Object.values(v).every((x) => x === null || x === "" || (typeof x === "string" && ISO_DAY.test(x)));
+    return true;
+  });
 }
 
 // Applies one client change. Last writer wins by updatedAt. Staff accounts may
@@ -350,6 +382,7 @@ function applyChange(user, ch) {
   }
   if (JSON.stringify(ch.data).length > 32 * 1024) return { result: "invalid" };
   const existing = q.getRec.get(ch.c, ch.id);
+  if (!ch.data.deleted && !validFields(ch.data)) return { result: "invalid", existing }; // a deletion is never drawn
   const prev = existing ? JSON.parse(existing.data) : null;
   const t = Math.min(Number(ch.data.updatedAt) || Date.now(), Date.now() + 60e3);
   if (existing && existing.updated_at > t) return { result: "stale", existing };
@@ -785,7 +818,8 @@ async function route(req, res) {
   }
 
   if (p === "/api/logout" && req.method === "POST") {
-    const token = parseCookies(req).tc_session;
+    // The office under a path has its own cookie; signing out there must end that session, not the team site's.
+    const token = parseCookies(req)[cookieFor(req).name];
     if (token) q.deleteSession.run(sha256(token));
     res.setHeader("Set-Cookie", sessionCookie(req, "", 0));
     return send(res, 200, { ok: true });
@@ -881,6 +915,8 @@ async function route(req, res) {
 
   if (p.startsWith("/api/reminders")) return remindersApi(req, res, user, p);
   if (p.startsWith("/api/billing")) return billingApi(req, res, user, p);
+  if (p === "/api/mail" || p.startsWith("/api/mail/")) return mailApi(req, res, user, p);
+  if (p.startsWith("/api/payment-reminders")) return paymentRemindersApi(req, res, user, p);
 
   // Account management (admin only).
   if (p.startsWith("/api/users")) {
@@ -954,29 +990,81 @@ async function route(req, res) {
   return fail(res, 404, "Non trovato.");
 }
 
-// ---------- Weekly email to the office ----------
-// Once a week the server emails the chosen addresses which clients have paid and which
-// haven't. The mail account lives in the environment (never in the database or the repo):
+// ---------- Mail account ----------
+// Emails go out from the account an admin sets in Impostazioni → Account di posta. Until one is saved
+// there, the one in the environment is used, if any:
 //   SMTP_HOST, SMTP_PORT (465 = TLS from the start, 587 = STARTTLS), SMTP_USER, SMTP_PASS,
 //   MAIL_FROM ("Lumia <ufficio@example.com>", defaults to SMTP_USER), REMINDER_TZ (Europe/Rome).
-const SMTP = {
-  host: process.env.SMTP_HOST || "", port: Number(process.env.SMTP_PORT) || 465,
-  user: process.env.SMTP_USER || "", pass: process.env.SMTP_PASS || "", from: process.env.MAIL_FROM || process.env.SMTP_USER || "",
-};
+const ENV_MAIL = (() => {
+  const host = process.env.SMTP_HOST || "", port = Number(process.env.SMTP_PORT) || 465, user = process.env.SMTP_USER || "", from = process.env.MAIL_FROM || user;
+  if (!host || !/@/.test(from)) return null;
+  return { source: "server", host, port, security: port === 465 ? "tls" : "starttls", user, pass: process.env.SMTP_PASS || "",
+    name: from.includes("<") ? from.split("<")[0].trim().replace(/^"|"$/g, "") : "", addr: (/<([^>]+)>/.exec(from)?.[1] || from).trim(), replyTo: "" };
+})();
+// The password saved in the app is encrypted with a key kept in a file of its own, so a copy of the
+// database (the daily backups are one) doesn't give it away. No browser ever receives it back.
+const MAIL_KEY_FILE = path.join(DATA_DIR, "mail.key");
+function mailKey(create) {
+  try { const k = Buffer.from(fs.readFileSync(MAIL_KEY_FILE, "utf8").trim(), "base64"); if (k.length === 32) return k; } catch { /* not there yet */ }
+  if (!create) return null;
+  const k = crypto.randomBytes(32);
+  fs.writeFileSync(MAIL_KEY_FILE, k.toString("base64") + "\n", { mode: 0o600 });
+  return k;
+}
+function seal(text) {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv("aes-256-gcm", mailKey(true), iv), out = Buffer.concat([c.update(text, "utf8"), c.final()]);
+  return [iv, c.getAuthTag(), out].map((b) => b.toString("base64")).join(".");
+}
+function unseal(v) { // null: the key is gone or isn't the one it was saved with
+  try {
+    const [iv, tag, out] = String(v).split(".").map((x) => Buffer.from(x, "base64")), d = crypto.createDecipheriv("aes-256-gcm", mailKey(false), iv);
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(out), d.final()]).toString("utf8");
+  } catch { return null; }
+}
+function mailAccount() {
+  const m = kvGet("mail", null);
+  if (!m) return ENV_MAIL;
+  const pass = m.pass ? unseal(m.pass) : "";
+  return pass === null ? null : { ...m, source: "app", pass };
+}
 const REMIND_TZ = process.env.REMINDER_TZ || "Europe/Rome";
-const mailReady = () => !!(SMTP.host && /@/.test(SMTP.from));
+const mailReady = () => !!mailAccount();
 const EMAIL_RE = /^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[A-Za-z]{2,}$/;
-const mailAddr = (s) => (/<([^>]+)>/.exec(s)?.[1] || s).trim();
+const mailFrom = () => mailAccount()?.addr || "";
 
 db.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
 const kvGet = (k, d) => { const r = db.prepare("SELECT v FROM kv WHERE k = ?").get(k); return r ? JSON.parse(r.v) : d; };
 const kvSet = (k, v) => db.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(k, JSON.stringify(v));
-const REMIND_DEFAULT = { on: false, to: [], day: 1, hour: 9 }; // day: 1 = Monday … 7 = Sunday
+const REMIND_DEFAULT = { on: false, to: [], day: 1, hour: 9, subject: "", message: "" }; // day: 1 = Monday … 7 = Sunday; no subject or message = the usual ones
+const remindCfg = () => ({ ...REMIND_DEFAULT, ...kvGet("reminder", {}) });
 
-// A small SMTP client (no dependencies): TLS on 465, STARTTLS elsewhere; plain text only to this machine.
-function smtpSend({ to, subject, text, html }) {
+// Subjects and messages can be rewritten in Impostazioni; words in braces are filled in for each email.
+const OFFICE_VARS = ["agenzia", "data", "totale", "clienti", "lavori"], CLIENT_VARS = ["cliente", "referente", "agenzia", "data", "totale", "lavori"];
+const fillVars = (t, vars) => t.replace(/\{([a-z]+)\}/gi, (m, k) => vars[k.toLowerCase()] ?? m);
+const countOf = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// Reads a subject and message from a request; returns what's wrong with them, if anything.
+function readTexts(b, prev, allowed) {
+  const subject = b.subject === undefined ? prev.subject : str(b.subject, 150).replace(/\s+/g, " ").trim(), message = b.message === undefined ? prev.message : str(b.message, 3000).replace(/\r\n?/g, "\n").trim();
+  const bad = [...`${subject}\n${message}`.matchAll(/\{([^{}\n]*)\}/g)].map((x) => x[1]).find((k) => !allowed.includes(k.toLowerCase()));
+  return { subject, message, error: bad === undefined ? "" : `Il campo {${bad}} non esiste. Puoi usare: ${allowed.map((k) => `{${k}}`).join(", ")}.` };
+}
+
+// What a mail server's refusal usually means, for whoever is setting the account up.
+function mailProblem(e) {
+  const m = String(e.message || e), c = e.code || "";
+  const why = /^53[045] /.test(m) ? "il server di posta non accetta il nome utente o la password"
+    : c === "ENOTFOUND" || c === "EAI_AGAIN" ? "server di posta non trovato, controlla il nome"
+    : c === "ECONNREFUSED" || c === "ETIMEDOUT" || c === "EHOSTUNREACH" ? "il server di posta non risponde su questa porta"
+    : /WRONG_VERSION_NUMBER|packet length too long/i.test(c + m) ? "il tipo di connessione non è quello di questa porta (di solito 465 = TLS, 587 = STARTTLS)"
+    : /CERT|certificate|ALTNAME/i.test(c + m) ? "il certificato del server di posta non è valido per questo nome" : "";
+  return new Error(`Invio non riuscito: ${why ? `${why} (${m})` : m}`);
+}
+// A small SMTP client (no dependencies): TLS from the start or STARTTLS; plain text only to this machine.
+function smtpSend({ to, subject, text, html, auto = false }, acc = mailAccount()) {
+  if (!acc) return Promise.reject(new Error("Manca l'account di posta: impostalo in Impostazioni → Account di posta."));
   return new Promise((resolve, reject) => {
-    const local = ["127.0.0.1", "localhost", "::1"].includes(SMTP.host);
+    const local = ["127.0.0.1", "localhost", "::1"].includes(acc.host), servername = net.isIP(acc.host) ? undefined : acc.host;
     let sock, buf = "", pending = [], waiters = [], broken = null, done = false;
     const finish = (e) => { if (done) return; done = true; try { sock?.destroy(); } catch { /* gone */ } e ? reject(e) : resolve(); };
     const attach = (s) => {
@@ -1002,40 +1090,48 @@ function smtpSend({ to, subject, text, html }) {
       return r;
     };
     (async () => {
-      sock = SMTP.port === 465 ? tls.connect({ host: SMTP.host, port: 465, servername: SMTP.host }) : net.connect({ host: SMTP.host, port: SMTP.port });
+      sock = acc.security === "tls" ? tls.connect({ host: acc.host, port: acc.port, servername }) : net.connect({ host: acc.host, port: acc.port });
       attach(sock);
       await cmd(null, [220]);
       let ehlo = await cmd("EHLO lumia", [250]);
-      if (SMTP.port !== 465) {
+      if (acc.security !== "tls") {
         if (/^STARTTLS\b/im.test(ehlo.text)) {
           await cmd("STARTTLS", [220]);
           const raw = sock; raw.removeAllListeners(); broken = null;
-          sock = tls.connect({ socket: raw, servername: SMTP.host });
+          buf = ""; pending = []; // nothing sent before the encryption counts after it
+          sock = tls.connect({ socket: raw, host: acc.host, servername }); // host: the name or address the certificate must match
           attach(sock);
           await new Promise((res, rej) => { sock.once("secureConnect", res); sock.once("error", rej); });
           ehlo = await cmd("EHLO lumia", [250]);
         } else if (!local) throw new Error("il server di posta non offre una connessione cifrata (STARTTLS)");
       }
-      if (SMTP.user) {
-        if (/AUTH[ =][^\n]*PLAIN/i.test(ehlo.text) || !/AUTH[ =][^\n]*LOGIN/i.test(ehlo.text)) await cmd(`AUTH PLAIN ${Buffer.from(`\0${SMTP.user}\0${SMTP.pass}`).toString("base64")}`, [235]);
-        else { await cmd("AUTH LOGIN", [334]); await cmd(Buffer.from(SMTP.user).toString("base64"), [334]); await cmd(Buffer.from(SMTP.pass).toString("base64"), [235]); }
+      if (acc.user) {
+        if (/AUTH[ =][^\n]*PLAIN/i.test(ehlo.text) || !/AUTH[ =][^\n]*LOGIN/i.test(ehlo.text)) await cmd(`AUTH PLAIN ${Buffer.from(`\0${acc.user}\0${acc.pass}`).toString("base64")}`, [235]);
+        else { await cmd("AUTH LOGIN", [334]); await cmd(Buffer.from(acc.user).toString("base64"), [334]); await cmd(Buffer.from(acc.pass).toString("base64"), [235]); }
       }
-      await cmd(`MAIL FROM:<${mailAddr(SMTP.from)}>`, [250]);
+      await cmd(`MAIL FROM:<${acc.addr}>`, [250]);
       for (const t of to) await cmd(`RCPT TO:<${t}>`, [250, 251]);
       await cmd("DATA", [354]);
-      await cmd(mimeMessage({ to, subject, text, html }) + "\r\n.", [250]);
+      await cmd(mimeMessage({ to, subject, text, html, auto }, acc) + "\r\n.", [250]);
       await cmd("QUIT", [221]).catch(() => {});
-    })().then(() => finish(), (e) => finish(new Error(`Invio non riuscito: ${e.message}`)));
+    })().then(() => finish(), (e) => finish(mailProblem(e)));
   });
 }
-function mimeMessage({ to, subject, text, html }) {
-  const word = (s) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s).toString("base64")}?=`);
+function mimeMessage({ to, subject, text, html, auto }, acc) {
+  // Accented headers go in encoded words of at most 75 characters, one per line.
+  const word = (s) => {
+    if (/^[\x20-\x7e]*$/.test(s)) return s;
+    const parts = [""];
+    for (const ch of s) { if (Buffer.byteLength(parts.at(-1) + ch) > 45) parts.push(""); parts[parts.length - 1] += ch; }
+    return parts.map((x) => `=?UTF-8?B?${Buffer.from(x).toString("base64")}?=`).join("\r\n ");
+  };
   const b64 = (s) => Buffer.from(s, "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
-  const name = SMTP.from.includes("<") ? SMTP.from.split("<")[0].trim().replace(/^"|"$/g, "") : "";
-  const from = name ? `${word(name)} <${mailAddr(SMTP.from)}>` : mailAddr(SMTP.from), b = "lumia-" + crypto.randomUUID();
+  const name = /^[\x20-\x7e]*$/.test(acc.name) && /[^A-Za-z0-9 '&_-]/.test(acc.name) ? `"${acc.name.replace(/["\\]/g, "\\$&")}"` : word(acc.name);
+  const from = acc.name ? `${name} <${acc.addr}>` : acc.addr, b = "lumia-" + crypto.randomUUID();
   return [
-    `From: ${from}`, `To: ${to.join(", ")}`, `Subject: ${word(subject)}`, `Date: ${new Date().toUTCString()}`,
-    `Message-ID: <${crypto.randomUUID()}@${mailAddr(SMTP.from).split("@")[1] || "lumia"}>`, "MIME-Version: 1.0",
+    `From: ${from}`, `To: ${to.join(", ")}`, ...(acc.replyTo ? [`Reply-To: ${acc.replyTo}`] : []), `Subject: ${word(subject)}`, `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${crypto.randomUUID()}@${acc.addr.split("@")[1] || "lumia"}>`, "MIME-Version: 1.0",
+    ...(auto ? ["Auto-Submitted: auto-generated"] : []), // out-of-office replies stay away from automatic emails
     `Content-Type: multipart/alternative; boundary="${b}"`, "",
     `--${b}`, "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", b64(text),
     `--${b}`, "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "", b64(html), `--${b}--`,
@@ -1072,11 +1168,14 @@ function ledgerTools() {
 const escHtml = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 function paymentReport(now = new Date()) {
-  const today = officeNow(now).day, weekAgo = addDaysIso(today, -7);
-  const { money, day, jobs, end, billed, hasAmount, name } = ledgerTools();
+  const today = officeNow(now).day, weekAgo = addDaysIso(today, -7), cfg = remindCfg();
+  const { money, day, jobs, end, billed, hasAmount, name, agency } = ledgerTools();
   const open = jobs.filter((j) => j.invoiceStatus !== "paid" && !j.archived && end(j) && end(j) <= today);
   const unpaid = open.filter((j) => hasAmount(j) && billed(j) > 0.004).sort((a, b) => end(a).localeCompare(end(b)));
   const noAmount = open.filter((j) => !hasAmount(j));
+  // Billed by the hour with a rate, but no approved hours yet: worth nothing so far, and easy to forget.
+  const noHours = open.filter((j) => hasAmount(j) && !(billed(j) > 0.004)).sort((a, b) => end(a).localeCompare(end(b)));
+  const toCheck = noAmount.length + noHours.length;
   const paidWeek = jobs.filter((j) => j.invoiceStatus === "paid" && j.clientPaidAt && j.clientPaidAt > weekAgo && j.clientPaidAt <= today).sort((a, b) => b.clientPaidAt.localeCompare(a.clientPaidAt));
   const byClient = new Map();
   for (const j of unpaid) {
@@ -1090,13 +1189,23 @@ function paymentReport(now = new Date()) {
   const since = (j) => { const n = Math.round((Date.parse(today) - Date.parse(end(j))) / 864e5); return n <= 0 ? "concluso oggi" : n === 1 ? "da 1 giorno" : `da ${n} giorni`; };
   const inv = (j) => (j.invoiceStatus === "invoiced" ? "fatturato" : "non ancora fatturato");
   const link = ADMIN_URL && /^https?:/.test(ADMIN_URL) ? ADMIN_URL + "#agency" : "";
-  const subject = unpaid.length ? `Lumia · ${money(total)} da incassare da ${clients.length} ${clients.length === 1 ? "cliente" : "clienti"}` : "Lumia · tutti i clienti hanno pagato";
-  const intro = unpaid.length ? `Oggi (${day(today)}) i clienti devono ancora ${money(total)} per ${unpaid.length} ${unpaid.length === 1 ? "lavoro concluso" : "lavori conclusi"}.` : `Oggi (${day(today)}) nessun cliente deve pagare lavori conclusi.`;
+  const checkText = toCheck === 1 ? "1 lavoro concluso" : `${toCheck} lavori conclusi`;
+  const vars = { agenzia: agency, data: day(today), totale: money(total), clienti: countOf(clients.length, "cliente", "clienti"), lavori: countOf(unpaid.length, "lavoro", "lavori") };
+  const message = fillVars(cfg.message, vars);
+  // Who gets an automatic payment reminder next, so whoever has already paid can be marked first.
+  const pr = payRemindCfg(), next = pr.on ? nextPayReminder(pr, officeNow(now)) : "", plan = next ? payReminderPlan(pr, next) : [];
+  const willGet = plan.filter((c) => c.send), wont = plan.filter((c) => !c.send && c.tell);
+  const nextText = next ? `${WEEKDAY_IT[pr.day - 1]} ${day(next)} alle ${String(pr.hour).padStart(2, "0")}:00` : "";
+  const subject = cfg.subject ? fillVars(cfg.subject, vars) : unpaid.length ? `Lumia · ${money(total)} da incassare da ${clients.length} ${clients.length === 1 ? "cliente" : "clienti"}` : toCheck ? `Lumia · ${checkText} da controllare` : "Lumia · tutti i clienti hanno pagato";
+  const intro = unpaid.length ? `Oggi (${day(today)}) i clienti devono ancora ${money(total)} per ${unpaid.length} ${unpaid.length === 1 ? "lavoro concluso" : "lavori conclusi"}.` : toCheck ? `Oggi (${day(today)}) non risultano importi da incassare, ma ${checkText} ${toCheck === 1 ? "è" : "sono"} da controllare.` : `Oggi (${day(today)}) nessun cliente deve pagare lavori conclusi.`;
   const text = [
-    "Promemoria settimanale dei pagamenti dei clienti", "", intro, "",
+    "Promemoria settimanale dei pagamenti dei clienti", "", ...(message ? [message, ""] : []), intro, "",
     ...(clients.length ? ["DA INCASSARE", ...clients.flatMap((c) => [`${c.client}: ${money(c.total)}`, ...c.jobs.map((j) => `  - ${name(j)} (${day(end(j))}): ${money(billed(j))}, ${inv(j)}, ${since(j)}`)]), ""] : []),
     ...(noAmount.length ? ["SENZA IMPORTO DEL CLIENTE (da inserire)", ...noAmount.map((j) => `  - ${name(j)} (${day(end(j))})`), ""] : []),
+    ...(noHours.length ? ["A ORE, SENZA ORE APPROVATE (da controllare)", ...noHours.map((j) => `  - ${name(j)} (${day(end(j))}): ${money(j.clientRate)} / h`), ""] : []),
     ...(paidWeek.length ? ["PAGATI NEGLI ULTIMI 7 GIORNI", ...paidWeek.map((j) => `  - ${name(j)}: ${money(billed(j))}, il ${day(j.clientPaidAt)}${j.clientPayMethod ? `, ${METHOD[j.clientPayMethod] || j.clientPayMethod}` : ""}`), ""] : ["Nessun pagamento segnato negli ultimi 7 giorni.", ""]),
+    ...(willGet.length ? [`PROMEMORIA AUTOMATICO AI CLIENTI (${nextText})`, ...willGet.map((c) => `  - ${c.client}: ${c.total}`), "  Se qualcuno ha già pagato, segnalo prima: non lo riceverà.", ""] : []),
+    ...(wont.length ? ["NON RICEVONO IL PROMEMORIA AUTOMATICO", ...wont.map((c) => `  - ${c.client}: ${c.why}`), ""] : []),
     link ? `Apri l'ufficio: ${link}` : "", "Quando un cliente paga, segnalo nel lavoro con «Ha pagato».",
   ].join("\n");
   const e = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -1105,14 +1214,17 @@ function paymentReport(now = new Date()) {
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f6f4;font-family:Arial,Helvetica,sans-serif;color:#1a1a1a">
 <div style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;padding:24px">
 <p style="margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#666">Promemoria settimanale</p>
-<h1 style="font-size:22px;margin:6px 0 12px">${unpaid.length ? `${e(money(total))} da incassare` : "Tutti i clienti hanno pagato"}</h1>
-<p style="margin:0 0 8px">${e(intro)}</p>
+<h1 style="font-size:22px;margin:6px 0 12px">${unpaid.length ? `${e(money(total))} da incassare` : toCheck ? `${e(checkText)} da controllare` : "Tutti i clienti hanno pagato"}</h1>
+${message ? mpara(message) : ""}<p style="margin:0 0 8px">${e(intro)}</p>
 ${clients.length ? h2("Da incassare") + clients.map((c) => `<table style="width:100%;border-collapse:collapse;margin:0 0 14px;font-size:14px">
 <tr><th align="left" style="padding:6px 8px;background:#f1f1ee">${e(c.client)}</th><th align="right" style="padding:6px 8px;background:#f1f1ee;white-space:nowrap">${e(money(c.total))}</th></tr>
 ${c.jobs.map((j) => `<tr><td ${td}>${e(j.title || "Lavoro senza titolo")}<br><span style="color:#666;font-size:12px">${e(day(end(j)))} · ${e(inv(j))} · ${e(since(j))}</span></td><td ${tdn}>${e(money(billed(j)))}</td></tr>`).join("")}
 </table>`).join("") : ""}
 ${noAmount.length ? h2("Senza importo del cliente") + `<p style="margin:0 0 6px;color:#666;font-size:13px">Lavori conclusi a cui manca quanto paga il cliente: finché manca, non risultano da incassare.</p><ul style="margin:0;padding-left:18px;font-size:14px">${noAmount.map((j) => `<li>${e(name(j))} (${e(day(end(j)))})</li>`).join("")}</ul>` : ""}
+${noHours.length ? h2("A ore, senza ore approvate") + `<p style="margin:0 0 6px;color:#666;font-size:13px">Lavori conclusi pagati a ore dal cliente, ma senza ore registrate e approvate: finché mancano, non risultano da incassare.</p><ul style="margin:0;padding-left:18px;font-size:14px">${noHours.map((j) => `<li>${e(name(j))} (${e(day(end(j)))}), ${e(money(j.clientRate))} / h</li>`).join("")}</ul>` : ""}
 ${h2("Pagati negli ultimi 7 giorni")}${paidWeek.length ? `<table style="width:100%;border-collapse:collapse;font-size:14px">${paidWeek.map((j) => `<tr><td ${td}>${e(name(j))}<br><span style="color:#666;font-size:12px">il ${e(day(j.clientPaidAt))}${j.clientPayMethod ? ` · ${e(METHOD[j.clientPayMethod] || j.clientPayMethod)}` : ""}${j.clientPayNote ? ` · ${e(j.clientPayNote)}` : ""}</span></td><td ${tdn}>${e(money(billed(j)))}</td></tr>`).join("")}</table>` : `<p style="margin:0;color:#666;font-size:14px">Nessun pagamento segnato.</p>`}
+${willGet.length ? h2("Promemoria automatico ai clienti") + `<p style="margin:0 0 6px;color:#666;font-size:13px">Parte ${e(nextText)}. Se qualcuno ha già pagato, segnalo prima: non lo riceverà.</p><ul style="margin:0;padding-left:18px;font-size:14px">${willGet.map((c) => `<li>${e(c.client)}: ${e(c.total)}</li>`).join("")}</ul>` : ""}
+${wont.length ? h2("Non ricevono il promemoria automatico") + `<ul style="margin:0;padding-left:18px;font-size:14px">${wont.map((c) => `<li>${e(c.client)}: ${e(c.why)}</li>`).join("")}</ul>` : ""}
 ${link ? `<p style="margin:24px 0 0"><a href="${e(link)}" style="display:inline-block;background:#2b3fd6;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;font-weight:bold">Apri l'ufficio</a></p>` : ""}
 <p style="margin:18px 0 0;color:#888;font-size:12px">Quando un cliente paga, segnalo nel lavoro con «Ha pagato». Questa email arriva una volta a settimana: si cambia in Impostazioni.</p>
 </div></body></html>`;
@@ -1122,13 +1234,13 @@ ${link ? `<p style="margin:24px 0 0"><a href="${e(link)}" style="display:inline-
 let reminderBusy = false;
 async function sendReport(to) {
   const r = paymentReport();
-  await smtpSend({ to, subject: r.subject, text: r.text, html: r.html });
+  await smtpSend({ to, subject: r.subject, text: r.text, html: r.html, auto: true });
   return r;
 }
 // Every few minutes: is it the chosen day and hour, and has this week's email not gone yet?
 async function reminderTick() {
   if (reminderBusy) return;
-  const cfg = kvGet("reminder", REMIND_DEFAULT);
+  const cfg = remindCfg();
   if (!cfg.on || !cfg.to?.length || !mailReady()) return;
   const now = officeNow();
   if (now.weekday !== cfg.day || now.hour < cfg.hour) return;
@@ -1145,12 +1257,13 @@ async function reminderTick() {
     console.error("Weekly reminder failed:", e.message);
   } finally { reminderBusy = false; }
 }
-setInterval(() => reminderTick().catch(() => {}), Number(process.env.REMINDER_TICK_MS) || 5 * 60e3).unref(); // the env value is for tests
-setTimeout(() => reminderTick().catch(() => {}), 20e3).unref();
+const mailTick = () => Promise.all([reminderTick(), payReminderTick()].map((x) => x.catch((e) => console.error("Reminder:", e.message))));
+setInterval(mailTick, Number(process.env.REMINDER_TICK_MS) || 5 * 60e3).unref(); // the env value is for tests
+setTimeout(mailTick, 20e3).unref();
 let lastTestMail = 0;
 async function remindersApi(req, res, user, p) {
   if (user.role !== "admin") return fail(res, 403, "Solo gli amministratori.");
-  const state = () => ({ ...kvGet("reminder", REMIND_DEFAULT), mail: mailReady(), from: mailReady() ? mailAddr(SMTP.from) : "", tz: REMIND_TZ, last: kvGet("reminderLast", null) });
+  const state = () => ({ ...remindCfg(), mail: mailReady(), from: mailFrom(), tz: REMIND_TZ, last: kvGet("reminderLast", null), vars: OFFICE_VARS });
   if (p === "/api/reminders" && req.method === "GET") return send(res, 200, state());
   if (p === "/api/reminders" && req.method === "POST") {
     const b = await readJson(req, 10_000);
@@ -1161,13 +1274,15 @@ async function remindersApi(req, res, user, p) {
     const day = Math.floor(Number(b.day)), hour = Math.floor(Number(b.hour));
     if (!(day >= 1 && day <= 7) || !(hour >= 0 && hour <= 23)) return fail(res, 400, "Scegli il giorno e l'ora.");
     if (b.on && !to.length) return fail(res, 400, "Inserisci almeno un indirizzo email.");
-    kvSet("reminder", { on: !!b.on, to, day, hour });
+    const { subject, message, error } = readTexts(b, remindCfg(), OFFICE_VARS);
+    if (error) return fail(res, 400, error);
+    kvSet("reminder", { on: !!b.on, to, day, hour, subject, message });
     writeAudit(user, "reminders.edit", { info: { on: !!b.on, n: to.length, day, hour } });
     return send(res, 200, state());
   }
   if (p === "/api/reminders/test" && req.method === "POST") {
-    if (!mailReady()) return fail(res, 400, "Il server non ha ancora un account di posta per inviare email.");
-    const cfg = kvGet("reminder", REMIND_DEFAULT);
+    if (!mailReady()) return fail(res, 400, "Manca l'account di posta: impostalo in Impostazioni → Account di posta.");
+    const cfg = remindCfg();
     if (!cfg.to.length) return fail(res, 400, "Salva prima almeno un indirizzo email.");
     if (Date.now() - lastTestMail < 30e3) return fail(res, 429, "Aspetta qualche secondo prima di inviare un'altra prova.");
     lastTestMail = Date.now();
@@ -1245,8 +1360,9 @@ ${jobs.map((j) => `<tr><td ${MTD}>${escHtml(j.title || "Lavoro senza titolo")}<b
 }
 
 // To the customer: what is still to pay and to whom, and what they have already paid.
-function customerMail(client, owe, paid, message) {
-  const L = ledgerTools(), c = clientRecord(client), bill = kvGet("billing", BILL_DEFAULT);
+// texts: the subject and message of an automatic reminder, still with their words in braces.
+function customerMail(client, owe, paid, message, { texts = null, L = ledgerTools() } = {}) {
+  const c = clientRecord(client), bill = kvGet("billing", BILL_DEFAULT);
   const METHOD = { "Bank transfer": "bonifico", Cash: "contanti", Card: "carta", Other: "altro" };
   owe.sort((a, b) => (a.date || "").localeCompare(b.date || "")); paid.sort((a, b) => (b.clientPaidAt || "").localeCompare(a.clientPaidAt || ""));
   const direct = (j) => j.clientPays === "models";
@@ -1266,7 +1382,10 @@ function customerMail(client, owe, paid, message) {
     if (!(m.p.iban || m.p.payOther)) problems.push(`mancano le coordinate di pagamento di ${m.p.name}`);
   }
   const hello = (c?.contact || "").trim() || (c?.company || "").trim() || client;
-  const subject = owe.length ? `${L.agency} · da pagare ${L.money(total)}` : `${L.agency} · riepilogo dei pagamenti`;
+  const vars = { cliente: (c?.company || "").trim() || client, referente: hello, agenzia: L.agency, data: L.day(officeNow().day), totale: L.money(total), lavori: countOf(owe.length, "lavoro", "lavori") };
+  if (texts) message = fillVars(texts.message || CLIENT_MESSAGE, vars);
+  const subject = texts ? fillVars(texts.subject || CLIENT_SUBJECT, vars) : owe.length ? `${L.agency} · da pagare ${L.money(total)}` : `${L.agency} · riepilogo dei pagamenti`;
+  const foot = texts ? `Promemoria automatico di ${L.agency}. Se non vuoi più riceverlo, rispondi a questa email.` : "";
   const agencyHow = [bill.holder && `Intestatario: ${bill.holder}`, bill.iban && `IBAN: ${bill.iban}`, bill.other].filter(Boolean);
   const modelHow = (p) => [p.payHolder && `Intestatario: ${p.payHolder}`, p.iban && `IBAN: ${p.iban}`, p.payOther].filter(Boolean);
   const paidOf = (j) => `${L.money(L.billed(j))}${j.clientPaidAt ? `, pagato il ${L.day(j.clientPaidAt)}` : ""}${j.clientPayMethod ? ` (${METHOD[j.clientPayMethod] || j.clientPayMethod})` : ""}`;
@@ -1278,7 +1397,7 @@ function customerMail(client, owe, paid, message) {
       ...x.models.map((m) => `    direttamente a ${m.p.name}: ${m.fee == null ? "importo da concordare" : L.money(m.fee)}${modelHow(m.p).length ? ` (${modelHow(m.p).join(", ")})` : ""}`),
     ]), "", ...(agencyTotal > 0.004 ? [`COME PAGARE L'AGENZIA (${L.money(agencyTotal)})`, ...agencyHow, ""] : [])] : []),
     ...(paid.length ? ["PAGAMENTI GIÀ RICEVUTI", ...paid.map((j) => `- ${j.title || "Lavoro"} (${L.range(j)}): ${paidOf(j)}`), ""] : []),
-    "Per qualsiasi domanda rispondi a questa email.", "", L.agency,
+    "Per qualsiasi domanda rispondi a questa email.", "", L.agency, ...(foot ? ["", foot] : []),
   ].join("\n");
   const block = (rows) => `<p style="margin:4px 0 0;padding:10px 12px;background:#f6f6f4;border-radius:6px;font-size:14px;line-height:1.5">${rows.map(escHtml).join("<br>")}</p>`;
   const html = mailBox(L.agency, owe.length ? `Da pagare: ${L.money(total)}` : "Riepilogo dei pagamenti",
@@ -1294,7 +1413,7 @@ ${lines.flatMap((x) => x.models.map((m) => `<p style="margin:12px 0 0">A <b>${es
 ${paid.length ? mh2("Pagamenti già ricevuti") + `<table style="width:100%;border-collapse:collapse;font-size:14px"><tr><th ${MTH}>Lavoro</th><th ${MTH}>Pagato il</th><th ${MTHN}>Importo</th></tr>
 ${paid.map((j) => `<tr><td ${MTD}>${escHtml(j.title || "Lavoro")}<br><span style="color:#666;font-size:12px">${escHtml(L.range(j))}</span></td><td ${MTD}>${escHtml(L.day(j.clientPaidAt) || "—")}${j.clientPayMethod ? `<br><span style="color:#666;font-size:12px">${escHtml(METHOD[j.clientPayMethod] || j.clientPayMethod)}</span>` : ""}</td><td ${MTDN}>${escHtml(L.money(L.billed(j)))}</td></tr>`).join("")}
 <tr><td ${MTD} colspan="2"><b>Totale pagato</b></td><td ${MTDN}><b>${escHtml(L.money(paid.reduce((t, j) => t + L.billed(j), 0)))}</b></td></tr></table>` : ""}
-<p style="margin:22px 0 0">Per qualsiasi domanda rispondi a questa email.</p><p style="margin:8px 0 0">${escHtml(L.agency)}</p>`, "");
+<p style="margin:22px 0 0">Per qualsiasi domanda rispondi a questa email.</p><p style="margin:8px 0 0">${escHtml(L.agency)}</p>`, escHtml(foot));
   return { subject, text, html, total, problems };
 }
 
@@ -1318,7 +1437,7 @@ async function billingApi(req, res, user, p) {
     return send(res, 200, v.html, { "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "SAMEORIGIN",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'; sandbox" });
   }
-  const state = () => ({ ...BILL_DEFAULT, ...kvGet("billing", BILL_DEFAULT), mail: mailReady(), from: mailReady() ? mailAddr(SMTP.from) : "" });
+  const state = () => ({ ...BILL_DEFAULT, ...kvGet("billing", BILL_DEFAULT), mail: mailReady(), from: mailFrom() });
   if (p === "/api/billing" && req.method === "GET") return send(res, 200, state());
   if (p === "/api/billing" && req.method === "POST") {
     const b = await readJson(req, 10_000);
@@ -1354,15 +1473,184 @@ async function billingApi(req, res, user, p) {
       if (!preview && mail.problems.some((x) => x.startsWith("mancano le coordinate di pagamento dell'agenzia"))) return fail(res, 400, "Inserisci prima in Impostazioni le coordinate di pagamento dell'agenzia.");
     }
     if (preview) return send(res, 200, { subject: mail.subject, url: keepPreview(user, mail.html), to, problems: mail.problems || [], missing: mail.missing || [] });
-    if (!mailReady()) return fail(res, 400, "Il server non ha ancora un account di posta per inviare email.");
+    if (!mailReady()) return fail(res, 400, "Manca l'account di posta: impostalo in Impostazioni → Account di posta.");
     const once = `${user.id} ${p} ${normName(client)}`;
     if (Date.now() - (lastClientMail.get(once) || 0) < 10e3) return fail(res, 429, "Email appena inviata: aspetta qualche secondo prima di rimandarla.");
     lastClientMail.set(once, Date.now());
     if (lastClientMail.size > 500) lastClientMail.clear();
     try { await smtpSend({ to, subject: mail.subject, text: mail.text, html: mail.html }); }
     catch (e) { return fail(res, 502, e.message); }
+    if (p === "/api/billing/customer" && (b.owe || []).length) notePayMail(client, { state: "ok", okDay: officeNow().day, day: officeNow().day, manual: true, to, n: b.owe.length, total: num(mail.total) }); // the automatic one waits its turn
     writeAudit(user, p === "/api/billing/invoice" ? "mail.invoice" : "mail.customer", { info: { client, n: (b.jobs || b.owe || []).length, paid: (b.paid || []).length, total: num(mail.total) } });
     return send(res, 200, { ok: true, to });
+  }
+  return fail(res, 404, "Non trovato.");
+}
+
+// ---------- Automatic payment reminders to customers ----------
+// On the chosen day and hour each customer with something to pay gets one email with all of it: the same
+// email as "Email al cliente", with the office's own subject and message. Off until an admin turns it on.
+// Nobody is written to twice in the chosen interval, and after "max" emails about the same jobs it stops.
+const PAY_REMIND_DEFAULT = { on: false, day: 3, hour: 10, every: 1, after: 7, max: 4, invoiced: true, subject: "", message: "", from: "" };
+const payRemindCfg = () => ({ ...PAY_REMIND_DEFAULT, ...kvGet("payReminder", {}) });
+const CLIENT_SUBJECT = "Promemoria di pagamento · {agenzia} · {totale}";
+const CLIENT_MESSAGE = "ti ricordiamo che risultano ancora da pagare {totale} per {lavori}: trovi i dettagli qui sotto.\n\nSe hai già pagato, ignora questa email.";
+const WEEKDAY_IT = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"];
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+// What was sent: { clients: { "c <name>": { okDay, day, at, tries, state, error, to, n, total, manual } }, jobs: { id: emails } }
+const payLog = () => kvGet("payReminderLog", { clients: {}, jobs: {} });
+const payKey = (client) => "c " + normName(client);
+function notePayMail(client, entry, jobs = []) {
+  const log = payLog(), k = payKey(client);
+  log.clients[k] = { ...log.clients[k], client, at: Date.now(), error: "", manual: false, ...entry };
+  for (const j of jobs) log.jobs[j.id] = (log.jobs[j.id] || 0) + 1;
+  kvSet("payReminderLog", log);
+}
+// The next day it goes out, from now on. "from" keeps a change made after today's hour from sending at once.
+function nextPayReminder(cfg, now) {
+  let d = now.day;
+  for (let i = 0; i < 15; i++, d = addDaysIso(d, 1)) if (((now.weekday - 1 + i) % 7) + 1 === cfg.day && d >= cfg.from && (i || now.hour < cfg.hour)) return d;
+  return "";
+}
+// Every customer with something due on that day: what they'd receive, or why they wouldn't.
+// tell: the office should know, because there is something to put right.
+function payReminderPlan(cfg, onDay, only = "") {
+  const L = ledgerTools(), log = payLog(), by = new Map();
+  for (const j of L.jobs) {
+    const k = payKey(j.client), end = L.end(j);
+    if (k === "c " || (only && k !== only) || j.invoiceStatus === "paid" || j.archived || !ISO_DAY.test(end) || !(L.billed(j) > 0.004)) continue;
+    if ((cfg.invoiced && j.invoiceStatus !== "invoiced") || daysBetween(end, onDay) < cfg.after) continue;
+    if (!by.has(k)) by.set(k, { key: k, client: String(j.client).trim(), jobs: [] });
+    by.get(k).jobs.push(j);
+  }
+  return [...by.values()].map((x) => {
+    const rec = clientRecord(x.client), last = log.clients[x.key], to = emailList(rec?.email, 5), mail = customerMail(x.client, x.jobs, [], "", { texts: cfg, L });
+    const [why, tell] = rec?.noReminders ? ["promemoria automatici disattivati", false]
+      : !to.length ? ["manca l'email nei dati di fatturazione", true]
+      : to.length > 5 || to.some((t) => !EMAIL_RE.test(t)) ? ["l'email nei dati di fatturazione non è valida", true]
+      : mail.problems.length ? [[...new Set(mail.problems)].join("; "), true]
+      : cfg.max && x.jobs.every((j) => (log.jobs[j.id] || 0) >= cfg.max) ? [`già ricordato ${cfg.max === 1 ? "una volta" : `${cfg.max} volte`}, conviene sentirlo di persona`, true]
+      : last?.okDay && daysBetween(last.okDay, onDay) < cfg.every * 7 ? [`già scritto il ${L.day(last.okDay)}`, false] : ["", false];
+    return { ...x, to, mail, total: L.money(mail.total), send: !why, why, tell };
+  }).sort((a, b) => b.mail.total - a.mail.total);
+}
+let payBusy = false;
+async function payReminderTick() {
+  const cfg = payRemindCfg(), now = officeNow();
+  if (payBusy || !cfg.on || now.weekday !== cfg.day || now.hour < cfg.hour || now.day < cfg.from || !mailReady()) return;
+  payBusy = true;
+  try {
+    for (const { key } of payReminderPlan(cfg, now.day).filter((c) => c.send)) {
+      if (!payRemindCfg().on) break; // turned off meanwhile
+      const c = payReminderPlan(cfg, now.day, key)[0], last = payLog().clients[key]; // again: they may have been marked as paid meanwhile
+      if (!c?.send) continue;
+      const today = last?.day === now.day;
+      // "sending" is left by a stop halfway: it may have gone, and once too few is better than twice.
+      if (today && (last.state === "sending" || last.tries >= 5 || Date.now() - last.at < 30 * 60e3)) continue;
+      const entry = { day: now.day, tries: today ? last.tries + 1 : 1, to: c.to, n: c.jobs.length, total: num(c.mail.total) };
+      notePayMail(c.client, { ...entry, state: "sending" });
+      try {
+        await smtpSend({ to: c.to, subject: c.mail.subject, text: c.mail.text, html: c.mail.html, auto: true });
+        notePayMail(c.client, { ...entry, state: "ok", okDay: now.day }, c.jobs);
+        writeAudit({ id: null, name: "Lumia" }, "mail.payreminder", { info: { client: c.client, n: entry.n, total: entry.total } });
+      } catch (e) {
+        notePayMail(c.client, { ...entry, state: "failed", error: e.message });
+        console.error("Payment reminder failed:", e.message);
+      }
+    }
+  } finally { payBusy = false; }
+}
+let lastPayTest = 0;
+async function paymentRemindersApi(req, res, user, p) {
+  if (user.role !== "admin") return fail(res, 403, "Solo gli amministratori.");
+  const state = () => {
+    const cfg = payRemindCfg(), now = officeNow(), next = nextPayReminder(cfg, now), L = ledgerTools();
+    const log = Object.values(payLog().clients).filter((x) => !x.manual).sort((a, b) => b.at - a.at).slice(0, 15);
+    return { ...cfg, mail: mailReady(), from: mailFrom(), next, vars: CLIENT_VARS, defaults: { subject: CLIENT_SUBJECT, message: CLIENT_MESSAGE }, testTo: testAddresses(),
+      plan: payReminderPlan(cfg, next).map((c) => ({ client: c.client, to: c.to, n: c.jobs.length, total: c.total, send: c.send, why: c.why })),
+      // Finished, unpaid, but not marked Fatturato: left out while "only invoiced" is on.
+      notInvoiced: cfg.invoiced ? L.jobs.filter((j) => j.invoiceStatus !== "paid" && j.invoiceStatus !== "invoiced" && !j.archived && L.end(j) && L.end(j) <= now.day && L.billed(j) > 0.004).length : 0,
+      log: log.map((x) => ({ client: x.client, day: x.day, ok: x.state === "ok", error: x.error || (x.state === "sending" ? "interrotto a metà: potrebbe essere partito" : ""), to: x.to })) };
+  };
+  // The first customer who would get one, or a made-up one while there's nobody.
+  const sample = (texts) => {
+    const cfg = payRemindCfg(), c = payReminderPlan(cfg, nextPayReminder(cfg, officeNow())).sort((a, b) => b.send - a.send)[0];
+    return c ? customerMail(c.client, c.jobs, [], "", { texts })
+      : customerMail("Cliente di esempio", [{ id: "esempio", title: "Servizio fotografico", date: addDaysIso(officeNow().day, -15), billing: "flat", fee: 500, people: [] }], [], "", { texts });
+  };
+  const testAddresses = () => { const to = remindCfg().to; return to.length ? to : [mailFrom()].filter(Boolean); };
+  if (p === "/api/payment-reminders" && req.method === "GET") return send(res, 200, state());
+  if (p === "/api/payment-reminders" && req.method === "POST") {
+    const b = await readJson(req, 20_000), whole = (v, min, max) => { const n = Number(v); return Number.isInteger(n) && n >= min && n <= max ? n : null; };
+    const day = whole(b.day, 1, 7), hour = whole(b.hour, 0, 23), every = whole(b.every, 1, 8), after = whole(b.after, 0, 365), max = whole(b.max, 0, 52);
+    if (day === null || hour === null) return fail(res, 400, "Scegli il giorno e l'ora.");
+    if (every === null || after === null || max === null) return fail(res, 400, "Controlla ogni quanto, dopo quanti giorni e quante volte.");
+    const { subject, message, error } = readTexts(b, payRemindCfg(), CLIENT_VARS);
+    if (error) return fail(res, 400, error);
+    const now = officeNow(), from = now.weekday === day && now.hour >= hour ? addDaysIso(now.day, 1) : now.day;
+    kvSet("payReminder", { on: b.on === true, day, hour, every, after, max, invoiced: b.invoiced !== false, subject, message, from });
+    writeAudit(user, "payreminders.edit", { info: { on: b.on === true, day, hour, every } });
+    return send(res, 200, state());
+  }
+  if ((p === "/api/payment-reminders/preview" || p === "/api/payment-reminders/test") && req.method === "POST") {
+    const { subject, message, error } = readTexts(await readJson(req, 20_000), payRemindCfg(), CLIENT_VARS);
+    if (error) return fail(res, 400, error);
+    const mail = sample({ subject, message });
+    if (p.endsWith("/preview")) return send(res, 200, { subject: mail.subject, url: keepPreview(user, mail.html) });
+    const to = testAddresses();
+    if (!mailReady() || !to.length) return fail(res, 400, "Manca l'account di posta: impostalo in Impostazioni → Account di posta.");
+    if (Date.now() - lastPayTest < 10e3) return fail(res, 429, "Aspetta qualche secondo prima di inviare un'altra prova.");
+    lastPayTest = Date.now();
+    try { await smtpSend({ to, subject: `[Prova] ${mail.subject}`, text: mail.text, html: mail.html }); return send(res, 200, { ok: true, to }); }
+    catch (e) { return fail(res, 502, e.message); }
+  }
+  return fail(res, 404, "Non trovato.");
+}
+
+// ---------- The mail account, from Impostazioni ----------
+let lastMailTest = 0;
+async function mailApi(req, res, user, p) {
+  if (user.role !== "admin") return fail(res, 403, "Solo gli amministratori.");
+  const state = () => {
+    const saved = kvGet("mail", null), a = saved || ENV_MAIL || {};
+    return { source: saved ? "app" : ENV_MAIL ? "server" : "none", ready: mailReady(), host: a.host || "", port: a.port || 465, security: a.security || "tls", user: a.user || "", name: a.name || "", addr: a.addr || "",
+      replyTo: a.replyTo || "", hasPass: !!a.pass, lostPass: !!saved && !mailReady(), server: !!ENV_MAIL };
+  };
+  if (p === "/api/mail" && req.method === "GET") return send(res, 200, state());
+  if (p === "/api/mail" && req.method === "POST") {
+    const b = await readJson(req, 10_000), prev = kvGet("mail", null), line = (v, n) => str(v, n).replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+    const host = line(b.host, 253).toLowerCase(), port = Number(b.port), security = b.security === "starttls" ? "starttls" : "tls", login = line(b.user, 200), name = line(b.name, 80), addr = line(b.addr, 120), replyTo = line(b.replyTo, 120);
+    if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(host)) return fail(res, 400, "Scrivi il server di posta, per esempio smtp.gmail.com.");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return fail(res, 400, "La porta è un numero, di solito 465 o 587.");
+    if (!EMAIL_RE.test(addr)) return fail(res, 400, "Scrivi l'indirizzo email da cui partono i messaggi.");
+    if (replyTo && !EMAIL_RE.test(replyTo)) return fail(res, 400, `Questo indirizzo email non sembra valido: ${replyTo}`);
+    let pass = "";
+    if (login) {
+      const typed = str(b.pass, 300);
+      // A saved password only ever goes to the server and user it was typed for.
+      const same = prev?.pass && prev.host === host && prev.user === login && unseal(prev.pass) !== null;
+      if (typed) pass = seal(typed);
+      else if (same) pass = prev.pass;
+      else return fail(res, 400, prev?.pass ? "Il server o l'utente sono cambiati: scrivi di nuovo la password." : "Scrivi la password dell'account di posta.");
+    }
+    kvSet("mail", { host, port, security, user: login, pass, name, addr, replyTo });
+    writeAudit(user, "mail.account", { info: { addr, host } });
+    return send(res, 200, state());
+  }
+  if (p === "/api/mail/remove" && req.method === "POST") {
+    db.prepare("DELETE FROM kv WHERE k = 'mail'").run();
+    writeAudit(user, "mail.accountremove", { info: { server: !!ENV_MAIL } });
+    return send(res, 200, state());
+  }
+  if (p === "/api/mail/test" && req.method === "POST") {
+    const to = str((await readJson(req, 2000)).to, 120).trim();
+    if (!EMAIL_RE.test(to)) return fail(res, 400, "Scrivi un indirizzo a cui mandare la prova.");
+    if (!mailReady()) return fail(res, 400, "Salva prima l'account di posta.");
+    if (Date.now() - lastMailTest < 10e3) return fail(res, 429, "Aspetta qualche secondo prima di inviare un'altra prova.");
+    lastMailTest = Date.now();
+    const agency = ledgerTools().agency, line = "Se leggi questo messaggio, l'account di posta funziona e Lumia può inviare email.";
+    try { await smtpSend({ to: [to], subject: `${agency} · email di prova`, text: line, html: mailBox(agency, "Email di prova", mpara(line), "") }); return send(res, 200, { ok: true, to }); }
+    catch (e) { return fail(res, 502, e.message); }
   }
   return fail(res, 404, "Non trovato.");
 }

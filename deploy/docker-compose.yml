@@ -9,7 +9,7 @@
 # Files outside the repo (LUMIA_HOME, default /data/lumia):
 #   data/            database, receipt photos, daily backups   <- back this up
 #   lumia.env        SETUP_CODE=... (one-time code for creating the first admin)
-#                    SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM: account for the weekly email (secret)
+#                    SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM: mail account, unless one is saved in Impostazioni (secret)
 #   tunnel/          config.yml + credentials.json for the "lumia" tunnel (secret)
 name: lumia
 

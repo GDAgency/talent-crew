@@ -29,8 +29,10 @@ docker compose up -d --build
 - A customer sees jobs created from their own requests. To also show them the other jobs under a client name, an administrator confirms which client the account belongs to (Accessi della squadra). Customers never see rates, hours or the rest of the ledger.
 - Everyone on the team can enter their own payment details (account holder, IBAN, other: PayPal, or who to pay instead) on their page; the office can edit anyone's from their card and sees them when recording a payment. Colleagues never receive them.
 - Each job has "Note sui pagamenti" for the office only (someone else is paid instead of the model, the client pays the models directly…), shown in Lavori, on the job and when paying.
-- **Weekly email**: in Impostazioni → Promemoria settimanale via email the office picks the addresses, day and hour; the server then emails which clients still owe for finished jobs, which jobs have no client amount, and what was paid in the last 7 days. Needs the `SMTP_*` settings; "Invia una prova adesso" sends one straight away.
-- **Customers' invoices and payment emails**: each customer in Agenzia has *Dati di fatturazione* (ragione sociale, P.IVA/C.F., address, SDI/PEC, email, contact; office only, never sent to staff), *Chiedi fattura* (emails the accountant set in Impostazioni → Fatture e pagamenti dei clienti the customer's data and the chosen jobs, and can mark them Fatturato) and *Email al cliente* (what is still to pay and to whom, the agency's bank details or, for jobs where "I modelli li paga: il cliente", each model's fee and details, plus the payments already received). Both have a preview; sending needs the `SMTP_*` settings.
+- **Weekly email**: in Impostazioni → Promemoria settimanale via email the office picks the addresses, day and hour; the server then emails which clients still owe for finished jobs, which jobs have no client amount, which hourly jobs have no approved hours yet, and what was paid in the last 7 days. Subject and message can be rewritten. While reminders to customers are on, it also says who is about to get one and who can't, and why. "Invia una prova adesso" sends one straight away.
+- **Mail account**: Impostazioni → Account di posta sets the SMTP server, user, password, sender name and address, and where replies go; "Invia una prova" checks it. Until one is saved there, the server's `SMTP_*` settings are used. The password is stored encrypted, with its key in `data/mail.key`, and is never sent back to a browser. Changing the server or user asks for it again.
+- **Payment reminders to customers**: Impostazioni → Promemoria di pagamento ai clienti, off until an admin turns it on. On the chosen day and hour, every 1 to 4 weeks, each customer with finished jobs still to pay gets one email with all of them, the amounts and how to pay. The office chooses how many days after a job to start, how many reminders at most for the same jobs, whether only jobs marked Fatturato count, and the subject and message (`{referente}`, `{totale}`…). The panel shows who would get the next one and who wouldn't. It goes to the email in the customer's *Dati di fatturazione*, where one customer can also be left out. Nothing is sent when details needed to pay are missing, and an "Email al cliente" sent by hand counts as that period's reminder. Turning it on after the day's hour starts from the next time, never at once.
+- **Customers' invoices and payment emails**: each customer in Agenzia has *Dati di fatturazione* (ragione sociale, P.IVA/C.F., address, SDI/PEC, email, contact; office only, never sent to staff), *Chiedi fattura* (emails the accountant set in Impostazioni → Fatture e pagamenti dei clienti the customer's data and the chosen jobs, and can mark them Fatturato) and *Email al cliente* (what is still to pay and to whom, the agency's bank details or, for jobs where "I modelli li paga: il cliente", each model's fee and details, plus the payments already received). Both have a preview; sending needs the mail account.
 - The office marks a customer's payment with "Ha pagato" (on the job, in Lavori or in Agenzia): date, how (bank transfer, cash…) and a note. A client who pays several finished jobs at once gets "Ha pagato tutto" on their card in Agenzia. How a client paid is never sent to staff.
 
 ## Android and iPhone apps
@@ -59,6 +61,8 @@ The server checks these rules itself, so a staff account can't change rates or p
 
 **Lavori** (admins only) lists every job with its customer, people and status: waiting for the customer, received from the customer, to pay the models, models paid. The status is worked out from the payments. *Compensi* changes what the models are paid, at any time before the job is archived. A customer can have any number of unpaid jobs; each is settled on its own.
 
+*I modelli li paga: il cliente* (on the job) means the customer pays the models directly: their fees then don't count as owed by the agency or as a cost of the job, and the client amount is only the agency's part. *Già pagato* (on the job) is for someone paid some other way, with no payment recorded: it counts as a payment made that day in their balance, statements and totals, until it's undone on the job. A recorded payment not tied to a job is used up first, so the same money isn't counted twice.
+
 **Agenzia** (admins only) keeps the other side: what each client owes the agency. That amount is entered on the job, separately from what the models and technicians are paid. A job counts as owed once it has ended and until it is marked as paid. The line graph shows, for any dates and by day, week, month, quarter or year, what clients owe for the finished jobs, what was paid out, and the profit (client amount − pay and receipts, paid or not).
 
 **Amount owed** (to a person) = job fees and pay for the hours worked − wages paid + receipts not yet reimbursed. Models are paid per job: the fee for each booked model is entered on the job, becomes owed on the job's last day, and covers all their hours on it. (Hours models logged under an hourly or day rate before job fees existed keep that pay, unless a fee is entered on their job.) Technicians are paid for their hours: hours × hourly rate, or a day rate per shift (optionally a half-day rate for short shifts), plus any overtime past a set number of hours in one shift at a multiplier of the hourly rate. Each shift keeps the terms it was logged under, so changing a rate never rewrites past pay.
@@ -83,7 +87,7 @@ npm start
 
 Open http://localhost:3000. The first visit asks you to create the admin account. Then go to **Settings → Team logins** to create a login for each person.
 
-All data lives in the `data/` folder: `ledger.db` holds the records and `photos/` holds the receipt images. **To back up, copy that folder.**
+All data lives in the `data/` folder: `ledger.db` holds the records, `photos/` holds the receipt images, and `mail.key` unlocks the mail password saved in Impostazioni. **To back up, copy that folder.** Without `mail.key` everything else still works, but the mail password has to be typed again.
 
 Settings (all optional):
 
@@ -96,9 +100,9 @@ Settings (all optional):
 | `ADMIN_HOSTS` | – | Office site host name(s), comma-separated. Only admin accounts can sign in there. |
 | `CLIENT_HOSTS` | – | Team site host name(s). Only staff accounts can sign in there. With neither set, any address serves everyone. |
 | `SETUP_CODE` | – | One-time code required to create the first admin account. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | –, `465` | Mail account for the weekly email to the office. 465 = TLS, 587 = STARTTLS. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | –, `465` | Mail account for all emails, until one is saved in Impostazioni → Account di posta. 465 = TLS, 587 = STARTTLS. |
 | `MAIL_FROM` | `SMTP_USER` | Sender, e.g. `Lumia <ufficio@example.com>`. |
-| `REMINDER_TZ` | `Europe/Rome` | Time zone for the day and hour of the weekly email. |
+| `REMINDER_TZ` | `Europe/Rome` | Time zone for the day and hour of the weekly email and the reminders to customers. |
 
 The server also writes a copy of the database to `data/backups/` once a day and keeps the last 14.
 
@@ -120,7 +124,7 @@ docker compose -f deploy/docker-compose.yml down            # stop
 ```
 
 Both containers restart by themselves after a reboot. The files that aren't in this repo live in `LUMIA_HOME` (on the server `/home/pc-lumia/lumia-home`, set in `deploy/.env`):
-- `data/`: the database, receipt photos and daily backups. **Copy this folder off the machine regularly.**
+- `data/`: the database, receipt photos, daily backups and the key to the saved mail password (`mail.key`, keep it private). **Copy this folder off the machine regularly.**
 - `lumia.env`: `SETUP_CODE`, needed once to create the first admin on the office site.
 - `tunnel/`: the tunnel's settings and secret credentials.
 
@@ -163,6 +167,8 @@ data/              created on first run: the database and photos (back this up)
 ```
 
 
-## End-to-end test
+## Tests
+
+`npm test` checks the server on its own (sign-out, what it refuses, what staff receive, the mail account, the weekly email and the reminders to customers). It needs nothing installed, starts its own server with throwaway data and takes a few seconds.
 
 `test/e2e.mjs` drives the whole flow in a headless browser (setup, staff on a phone offline, approvals, payments, statements, staff privacy, calendar). It needs `playwright-core` installed separately; the header of the file has the exact commands. Run it against a throwaway container, never the live site.

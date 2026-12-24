@@ -141,11 +141,35 @@
   const methodLabel = (m) => METHODS.find(([k]) => k === m)?.[1] || m || "";
   const accountName = (id) => accounts?.find((a) => a.id === id)?.name || "";
 
+  // The types the screens rely on. The server refuses anything else; this keeps an odd record that was
+  // already saved from blanking the app, so it can still be seen, fixed or deleted. Mirrors validFields() on the server.
+  const DAY_FIELDS = new Set(["date", "endDate", "reimbursedAt", "clientPaidAt", "archivedAt"]);
+  const TEXT_FIELDS = new Set(["name", "role", "speciality", "phone", "location", "payType", ...PAY_COORDS, "personId", "jobId", "requestId", "userId",
+    "job", "start", "end", "approval", "approvalNote", "method", "note", "category", "description", "status", "photoType",
+    "client", "title", "call", "wrap", "notes", "payNote", "billing", "invoiceStatus", "clientPayMethod", "clientPayNote", "clientPays",
+    "clientName", "contact", "reply", "company", "vat", "cf", "address", "zip", "city", "province", "country", "sdi", "pec", "email",
+    "agencyName", "agencyAddress", "appServer"]);
+  const isDayText = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  function tidy(d) {
+    for (const [k, v] of Object.entries(d)) {
+      if (v === null || v === undefined || v === "") continue;
+      if (DAY_FIELDS.has(k)) { if (!isDayText(v)) d[k] = ""; }
+      else if (TEXT_FIELDS.has(k)) { if (typeof v !== "string") d[k] = typeof v === "object" ? "" : String(v); }
+      else if (k === "currency") { if (!/^[A-Z]{3}$/.test(v)) d[k] = "EUR"; }
+      else if (k === "people" || k === "receiptIds") d[k] = Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+      else if (k === "modelPay" || k === "crewPaid" || k === "crewInvoice") {
+        d[k] = typeof v !== "object" || Array.isArray(v) ? {} : k === "modelPay" ? v : Object.fromEntries(Object.entries(v).filter(([, x]) => isDayText(x)));
+      }
+    }
+    return d;
+  }
+
   async function loadState() {
     const rows = await idb.all("records");
     for (const c of COLLS) state[c] = [];
     state.settings = { currency: "EUR" };
     for (const r of rows) {
+      tidy(r.data);
       if (r.c === "settings") { if (r.id === "main" && !r.data.deleted) state.settings = { currency: "EUR", ...r.data }; continue; }
       if (state[r.c] && !r.data.deleted) state[r.c].push(r.data);
     }
@@ -287,8 +311,8 @@
     return moneyFmt.format(round2(n));
   }
   const hrs = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString(locale, { maximumFractionDigits: 2 }) + " h";
-  const fmtDate = (s) => { if (!s) return ""; const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" }); };
-  const fmtShort = (s) => { if (!s) return ""; const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" }); };
+  const fmtDate = (s) => { if (!s || typeof s !== "string") return ""; const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" }); };
+  const fmtShort = (s) => { if (!s || typeof s !== "string") return ""; const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" }); };
   function ago(ms) {
     if (!ms) return "";
     const s = Math.round((Date.now() - ms) / 1000);
@@ -322,7 +346,7 @@
       if ((s.date || "").startsWith(m)) b.hMonth += h;
     }
     for (const f of earnedFees()) { const b = map.get(f.pid); if (b) b.earned += f.amount; }
-    for (const p of state.payments) { const b = map.get(p.personId); if (b) b.paid += Number(p.amount) || 0; }
+    for (const p of allPayments()) { const b = map.get(p.personId); if (b) b.paid += Number(p.amount) || 0; }
     for (const r of state.receipts) { const b = map.get(r.personId); if (b && r.status !== "reimbursed") { b.rec += Number(r.amount) || 0; b.recN++; } }
     for (const b of map.values()) { b.wageDue = round2(b.earned - b.paid); b.owed = round2(b.wageDue + b.rec); }
     return map;
@@ -367,20 +391,67 @@
     const v = j?.modelPay?.[pid];
     return v == null || v === "" || !(j.people || []).includes(pid) ? null : Number(v) || 0;
   }
-  // Fees earned so far (job over, or on its last day), dated on the job's last day.
+  // "I modelli li paga: il cliente" on the job: the fee goes from the customer straight to the model,
+  // so it's neither something the agency owes nor one of its costs.
+  const paidByClient = (j, pid) => j?.clientPays === "models" && (j.people || []).includes(pid) && isModel(state.people.find((p) => p.id === pid));
+  // Fees the agency owes so far (job over, or on its last day), dated on the job's last day.
   function earnedFees(pid) {
     const out = [], today = isoDay();
     for (const j of state.jobs) {
       const date = jobEnd(j);
       if (!j.modelPay || !date || date > today) continue;
-      for (const id of pid ? [pid] : crewOf(j)) { const amount = jobFee(j, id); if (amount) out.push({ j, pid: id, date, amount }); }
+      for (const id of pid ? [pid] : crewOf(j)) { const amount = paidByClient(j, id) ? 0 : jobFee(j, id); if (amount) out.push({ j, pid: id, date, amount }); }
     }
     return out;
   }
+  // "Già pagato" on a job: paid some other way, with no payment recorded on the job. What those ticks stand
+  // for, written as payments. They're worked out here and never stored, so the balance, statements and totals
+  // always agree with the job, and unticking takes them away. A recorded payment that isn't tied to a job (or
+  // that was more than its job) may be the one the office had in mind: it's used up first, so nothing counts twice.
+  function markedPaid(only) {
+    const ticks = new Map(); // person -> [{ j, date }]
+    for (const j of state.jobs) for (const [pid, date] of Object.entries(j.crewPaid || {})) {
+      if (!date || (only && pid !== only)) continue;
+      if (!ticks.has(pid)) ticks.set(pid, []);
+      ticks.get(pid).push({ j, date });
+    }
+    if (!ticks.size) return [];
+    const jobs = new Map(state.jobs.map((j) => [j.id, j])), earned = new Map(), paid = new Map(), free = new Map(), today = isoDay(), out = [];
+    const add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
+    for (const s of state.shifts) {
+      if (!ticks.has(s.personId) || !counts(s)) continue;
+      const v = shiftPay(s).amount;
+      if (jobs.has(s.jobId)) add(earned, s.personId + " " + s.jobId, v); else add(free, s.personId, -v); // hours on no job are paid by the untied payments
+    }
+    for (const f of earnedFees(only)) if (ticks.has(f.pid)) add(earned, f.pid + " " + f.j.id, f.amount);
+    for (const p of state.payments) {
+      if (!ticks.has(p.personId)) continue;
+      const v = Number(p.amount) || 0;
+      if (jobs.has(p.jobId)) add(paid, p.personId + " " + p.jobId, v); else add(free, p.personId, v);
+    }
+    for (const [k, v] of paid) {
+      const [pid, jid] = k.split(" "), over = v - (earned.get(k) || 0);
+      if (over > 0 && jobEnd(jobs.get(jid)) <= today) add(free, pid, over); // before its end it's an advance on that job
+    }
+    for (const [pid, list] of ticks) {
+      let left = Math.max(0, free.get(pid) || 0);
+      for (const { j, date } of list.sort((a, b) => a.date.localeCompare(b.date))) {
+        const k = pid + " " + j.id, gap = (earned.get(k) || 0) - (paid.get(k) || 0);
+        if (gap < 0.005) continue;
+        const used = Math.min(left, gap), amount = round2(gap - used);
+        left -= used;
+        if (amount > 0) out.push({ id: "", marked: true, personId: pid, jobId: j.id, date, amount, method: "Già pagato", note: jobLabel(j) });
+      }
+    }
+    return out;
+  }
+  // Everything paid, to one person or to all: the recorded payments and the ones ticked on a job.
+  const allPayments = (pid) => [...state.payments.filter((p) => !pid || p.personId === pid), ...markedPaid(pid)];
   // The terms a shift is paid under: its own snapshot (the server stops staff choosing them),
   // unless a job fee covers it or it's a model's shift with no rate of its own.
   function shiftTerms(s) {
-    if (s.jobId && jobFee(state.jobs.find((j) => j.id === s.jobId), s.personId) !== null) return JOB_TERMS;
+    const j = s.jobId && state.jobs.find((x) => x.id === s.jobId);
+    if (j && (jobFee(j, s.personId) !== null || paidByClient(j, s.personId))) return JOB_TERMS;
     const t = payTerms(s);
     return !t.rate && !t.dayRate && isModel(state.people.find((p) => p.id === s.personId)) ? JOB_TERMS : t;
   }
@@ -647,7 +718,7 @@
 
   function renderPayments() {
     const el = $("#payments");
-    const rows = state.payments.filter((p) => !ui.pPerson || p.personId === ui.pPerson)
+    const rows = allPayments(ui.pPerson)
       .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0));
     const toPay = toPayHtml();
     if (!rows.length) {
@@ -656,13 +727,15 @@
     }
     let total = 0;
     const jobOf = (p) => (p.jobId && state.jobs.find((j) => j.id === p.jobId)) || null;
+    // One ticked on a job is undone there.
+    const undoBtn = (p) => (!isAdmin() ? "" : p.marked ? `<button class="btn quiet sm" type="button" data-act="job-open" data-id="${p.jobId}">Apri il lavoro</button>` : `<button class="btn quiet sm danger" type="button" data-act="del-payment" data-id="${p.id}">Elimina</button>`);
     const cards = rows.map((p) => {
       const rec = Number(p.receiptsAmount) || 0, t = (Number(p.amount) || 0) + rec, j = jobOf(p);
       const what = [methodLabel(p.method), p.note || (j ? jobLabel(j) : "")].filter(Boolean).map(esc).join(" · ");
       return `<div class="list-row">
         <span class="a">${esc(personName(p.personId))}</span><span class="b">${money(t)}</span>
         <span class="c">${fmtShort(p.date)} · ${what}${rec ? ` · di cui ricevute ${money(rec)}` : ""}${unsyncedTag("payments", p.id) ? ` ${unsyncedTag("payments", p.id)}` : ""}</span>
-        <span class="d">${isAdmin() ? `<button class="btn quiet sm danger" type="button" data-act="del-payment" data-id="${p.id}">Elimina</button>` : ""}</span>
+        <span class="d">${undoBtn(p)}</span>
       </div>`;
     }).join("");
     el.innerHTML = `${toPay}${toPay ? `<h2 class="paid-h">Pagamenti fatti</h2>` : ""}<div class="list">${cards}<div class="list-total"><span>${rows.length} ${rows.length === 1 ? "pagamento" : "pagamenti"}</span><b>${money(rows.reduce((a, p) => a + (Number(p.amount) || 0) + (Number(p.receiptsAmount) || 0), 0))}</b></div></div><div class="tablebox hours-table"><table>
@@ -677,7 +750,7 @@
           <td class="n">${money(p.amount)}</td>
           <td class="n">${rec ? `${money(rec)}<span class="sub">${n} ${n === 1 ? "ricevuta" : "ricevute"}</span>` : `<span class="muted">—</span>`}</td>
           <td class="n">${money(t)}</td>
-          <td class="n">${isAdmin() ? `<button class="btn quiet sm danger" type="button" data-act="del-payment" data-id="${p.id}">Elimina</button>` : ""}</td>
+          <td class="n">${undoBtn(p)}</td>
         </tr>`;
       }).join("")}</tbody>
       <tfoot><tr><td colspan="5">${rows.length} ${rows.length === 1 ? "pagamento" : "pagamenti"}</td><td class="n">${money(total)}</td><td></td></tr></tfoot>
@@ -692,24 +765,105 @@
     catch (e) { accountsErr = e.status ? e.msg : "Connettiti a internet per gestire gli accessi."; }
     render();
   }
+  // These panels are redrawn when their data arrives, but never over something typed and not saved yet.
+  const keepTyping = (el) => el.addEventListener("input", () => { el.dataset.typed = "1"; });
+  const canRedraw = (el) => !el.dataset.typed && !el.querySelector("input:focus, select:focus, textarea:focus");
+  // The account all emails leave from. The password goes to the server and never comes back.
+  let mailState = null, mailErr = "";
+  const mailEl = document.createElement("section");
+  mailEl.className = "panel wide"; mailEl.id = "mail-panel"; keepTyping(mailEl);
+  const MAIL_HOSTS = [["Gmail o Google Workspace", "smtp.gmail.com", 465, "tls"], ["Microsoft 365", "smtp.office365.com", 587, "starttls"], ["Aruba", "smtps.aruba.it", 465, "tls"]];
+  const NO_MAIL = `<p class="ag-miss">Manca l'account di posta da cui inviare: impostalo in «Account di posta», qui sopra. Intanto puoi già preparare il resto.</p>`;
+  function paintMail() {
+    delete mailEl.dataset.typed;
+    const s = mailState;
+    if (!s) { mailEl.innerHTML = `<h2>Account di posta</h2><p class="muted">${mailErr ? esc(mailErr) : "Caricamento…"}</p>`; return; }
+    const known = MAIL_HOSTS.findIndex(([, h]) => h === s.host);
+    mailEl.innerHTML = `<h2>Account di posta</h2>
+      <p>Da qui partono tutte le email di Lumia: il promemoria all'ufficio, quelli ai clienti e le richieste di fattura.</p>
+      ${s.lostPass ? `<p class="ag-miss">La password salvata non si legge più: scrivila di nuovo.</p>` : s.source === "app" ? `<p class="hint">Attivo: le email partono da ${esc(s.addr)}.</p>` : s.source === "server" ? `<p class="hint">In uso l'account impostato sul server (${esc(s.addr)}). Se ne salvi uno qui, si usa quello.</p>` : `<p class="ag-miss">Nessun account impostato: per ora Lumia non può inviare email.</p>`}
+      <div class="grid2">
+        <div class="field"><label for="mail-svc">Servizio</label><select id="mail-svc">${MAIL_HOSTS.map(([l], i) => `<option value="${i}" ${i === known ? "selected" : ""}>${l}</option>`).join("")}<option value="" ${known < 0 ? "selected" : ""}>Altro</option></select></div>
+        <div class="field"><label for="mail-host">Server di posta (SMTP)</label><input id="mail-host" class="mono" maxlength="253" inputmode="url" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="smtp.esempio.it" value="${esc(s.host)}"></div>
+        <div class="field"><label for="mail-sec">Connessione</label><select id="mail-sec"><option value="tls" ${s.security === "tls" ? "selected" : ""}>TLS / SSL (di solito porta 465)</option><option value="starttls" ${s.security === "starttls" ? "selected" : ""}>STARTTLS (di solito porta 587)</option></select></div>
+        <div class="field"><label for="mail-port">Porta</label><input id="mail-port" class="mono" maxlength="5" inputmode="numeric" autocomplete="off" value="${esc(s.port)}"></div>
+        <div class="field"><label for="mail-user">Nome utente</label><input id="mail-user" maxlength="200" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="di solito l'indirizzo email" value="${esc(s.user)}"></div>
+        <div class="field"><label for="mail-pass">Password</label><input id="mail-pass" type="password" maxlength="300" autocomplete="new-password" placeholder="${s.source === "app" && s.hasPass && !s.lostPass ? "Già salvata" : ""}">${s.source === "app" && s.hasPass && !s.lostPass ? `<span class="hint">Lascia vuoto per non cambiarla.</span>` : ""}</div>
+      </div>
+      <p class="hint" id="mail-tip" ${known === 0 ? "" : "hidden"}>Con Gmail serve una «password per le app», da creare nell'account Google (con la verifica in due passaggi attiva): quella normale viene rifiutata.</p>
+      <div class="grid2">
+        <div class="field"><label for="mail-name">Nome del mittente</label><input id="mail-name" maxlength="80" autocomplete="off" placeholder="${esc(state.settings.agencyName || "Lumia")}" value="${esc(s.name)}"></div>
+        <div class="field"><label for="mail-addr">Indirizzo del mittente</label><input id="mail-addr" maxlength="120" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="ufficio@esempio.it" value="${esc(s.addr)}"></div>
+        <div class="field"><label for="mail-reply">Le risposte arrivano a</label><input id="mail-reply" maxlength="120" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="lo stesso indirizzo" value="${esc(s.replyTo)}"></div>
+        <div class="field"><label for="mail-to">Manda la prova a</label><input id="mail-to" maxlength="120" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off" value="${esc(remState?.to?.[0] || s.addr)}"></div>
+      </div>
+      <div class="err" id="mail-err" hidden></div>
+      <div class="sheet-foot">${s.source === "app" ? `<button class="btn danger left" type="button" id="mail-remove">${s.server ? "Torna all'account del server" : "Rimuovi account"}</button>` : ""}<button class="btn" type="button" id="mail-test" ${s.ready ? "" : "disabled"}>Invia una prova</button><button class="btn primary" type="button" id="mail-save">Salva</button></div>`;
+  }
+  async function loadMail() {
+    if (!isAdmin()) return;
+    try { mailState = await api("/api/mail", { method: "GET" }); mailErr = ""; }
+    catch (e) { mailErr = e.status ? e.msg : "Connettiti a internet per vedere l'account di posta."; }
+    if (canRedraw(mailEl)) paintMail();
+  }
+  mailEl.addEventListener("change", (e) => {
+    if (e.target.id === "mail-svc" && e.target.value !== "") { const [, h, p, sec] = MAIL_HOSTS[e.target.value]; $("#mail-host").value = h; $("#mail-port").value = p; $("#mail-sec").value = sec; }
+    if (e.target.id === "mail-sec" && ["465", "587"].includes($("#mail-port").value.trim())) $("#mail-port").value = e.target.value === "tls" ? 465 : 587;
+    if (e.target.id === "mail-svc" || e.target.id === "mail-host") {
+      const i = MAIL_HOSTS.findIndex(([, h]) => h === $("#mail-host").value.trim().toLowerCase());
+      $("#mail-svc").value = i < 0 ? "" : String(i); $("#mail-tip").hidden = i !== 0;
+    }
+    if (e.target.id === "mail-user" && !$("#mail-addr").value.trim() && EMAIL_OK(e.target.value.trim())) $("#mail-addr").value = e.target.value.trim();
+  });
+  const mailChanged = () => { loadReminders(); loadPayReminders(); loadBilling(); }; // they say which address they send from
+  mailEl.addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b || b.disabled) return;
+    const err = $("#mail-err"); showErr(err, "");
+    if (b.id === "mail-save") {
+      b.disabled = true;
+      try {
+        mailState = await api("/api/mail", { body: { host: $("#mail-host").value.trim(), port: Number($("#mail-port").value), security: $("#mail-sec").value, user: $("#mail-user").value.trim(), pass: $("#mail-pass").value, name: $("#mail-name").value.trim(), addr: $("#mail-addr").value.trim(), replyTo: $("#mail-reply").value.trim() } });
+        paintMail(); mailChanged(); toast("Account salvato: ora invia una prova");
+      } catch (x) { showErr(err, x.msg || "Connettiti a internet per salvare."); b.disabled = false; }
+    }
+    if (b.id === "mail-test") {
+      b.disabled = true; b.textContent = "Invio…";
+      try { const r = await api("/api/mail/test", { body: { to: $("#mail-to").value.trim() } }); toast(`Email di prova inviata a ${r.to}`); }
+      catch (x) { showErr(err, x.msg || "Connettiti a internet per inviare la prova."); }
+      finally { b.disabled = false; b.textContent = "Invia una prova"; }
+    }
+    if (b.id === "mail-remove") armed(b, "Conferma", async () => {
+      try { mailState = await api("/api/mail/remove", { body: {} }); paintMail(); mailChanged(); toast(mailState.server ? "In uso l'account del server" : "Account rimosso"); }
+      catch (x) { showErr(err, x.msg || "Connettiti a internet per rimuoverlo."); }
+    });
+  });
+  // Subject and message of an email, with the words in braces the server fills in.
+  const textFields = (id, s, subjectHint, messageHint) => `
+        <div class="field"><label for="${id}-subject">Oggetto</label><input id="${id}-subject" maxlength="150" autocomplete="off" placeholder="${esc(subjectHint)}" value="${esc(s.subject || "")}"></div>
+        <div class="field"><label for="${id}-message">Messaggio</label><textarea id="${id}-message" rows="4" maxlength="3000" placeholder="${esc(messageHint)}">${esc(s.message || "")}</textarea><span class="hint">Vuoto: quello standard. Puoi usare ${(s.vars || []).map((v) => `<code>{${esc(v)}}</code>`).join(" ")}: Lumia li sostituisce in ogni email.</span></div>`;
+
   // Weekly email to the office: who paid and who didn't (sent by the server).
   let remState = null, remErr = "";
   const remEl = document.createElement("section");
-  remEl.className = "panel wide"; remEl.id = "rem-panel";
+  remEl.className = "panel wide"; remEl.id = "rem-panel"; keepTyping(remEl);
   const WEEKDAYS = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"];
   function paintRem() {
+    delete remEl.dataset.typed;
     const s = remState;
     if (!s) { remEl.innerHTML = `<h2>Promemoria settimanale via email</h2><p class="muted">${remErr ? esc(remErr) : "Caricamento…"}</p>`; return; }
     const last = !s.last ? "Non ancora inviato." : s.last.ok ? `Ultimo invio: ${fmtDate(s.last.day)}.` : `L'invio del ${fmtDate(s.last.day)} non è riuscito: ${esc(s.last.error || "errore sconosciuto")}`;
     remEl.innerHTML = `<h2>Promemoria settimanale via email</h2>
       <p>Una volta a settimana il server manda un riepilogo di chi ha pagato e chi no: i clienti con lavori conclusi ancora da incassare, i lavori senza importo e i pagamenti segnati negli ultimi 7 giorni.</p>
-      ${s.mail ? `<p class="hint">Inviato da ${esc(s.from)}.</p>` : `<p class="ag-miss">Il server non ha ancora un account di posta da cui inviare. Chi gestisce il server deve impostarlo nel file lumia.env (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS). Intanto puoi già scegliere indirizzi, giorno e ora.</p>`}
+      ${s.mail ? `<p class="hint">Inviato da ${esc(s.from)}.</p>` : NO_MAIL}
       <label class="check"><input type="checkbox" id="rem-on" ${s.on ? "checked" : ""}><span>Invia il promemoria ogni settimana</span></label>
       <div class="field"><label for="rem-to">A questi indirizzi</label><input id="rem-to" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="ufficio@esempio.it, mario@esempio.it" value="${esc((s.to || []).join(", "))}"><span class="hint">Separati da una virgola, fino a 10.</span></div>
       <div class="grid2">
         <div class="field"><label for="rem-day">Giorno</label><select id="rem-day">${WEEKDAYS.map((d, i) => `<option value="${i + 1}" ${s.day === i + 1 ? "selected" : ""}>${d}</option>`).join("")}</select></div>
         <div class="field"><label for="rem-hour">Ora</label><select id="rem-hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${s.hour === h ? "selected" : ""}>${pad(h)}:00</option>`).join("")}</select></div>
       </div>
+      <details class="more" ${s.subject || s.message ? "open" : ""}><summary>Oggetto e messaggio</summary>
+        ${textFields("rem", s, "Lumia · {totale} da incassare da {clienti}", "Es.: Ricordatevi di segnare chi ha già pagato.")}
+      </details>
       <p class="hint" id="rem-last">${last}</p>
       <div class="err" id="rem-err" hidden></div>
       <div class="sheet-foot"><button class="btn" type="button" id="rem-test" ${s.mail && s.to?.length ? "" : "disabled"}>Invia una prova adesso</button><button class="btn primary" type="button" id="rem-save">Salva</button></div>`;
@@ -718,7 +872,7 @@
     if (!isAdmin()) return;
     try { remState = await api("/api/reminders", { method: "GET" }); remErr = ""; }
     catch (e) { remErr = e.status ? e.msg : "Connettiti a internet per vedere il promemoria via email."; }
-    if (!remEl.querySelector("input:focus, select:focus")) paintRem();
+    if (canRedraw(remEl)) paintRem();
   }
   remEl.addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b || b.disabled) return;
@@ -729,8 +883,8 @@
       if ($("#rem-on").checked && !to.length) { $("#rem-to").focus(); return showErr(err, "Inserisci almeno un indirizzo email."); }
       b.disabled = true;
       try {
-        remState = await api("/api/reminders", { body: { on: $("#rem-on").checked, to, day: Number($("#rem-day").value), hour: Number($("#rem-hour").value) } });
-        paintRem(); toast(remState.on ? `Promemoria attivo: ogni ${WEEKDAYS[remState.day - 1].toLowerCase()} alle ${pad(remState.hour)}:00` : "Promemoria spento");
+        remState = await api("/api/reminders", { body: { on: $("#rem-on").checked, to, day: Number($("#rem-day").value), hour: Number($("#rem-hour").value), subject: $("#rem-subject").value.trim(), message: $("#rem-message").value.trim() } });
+        paintRem(); loadPayReminders(); toast(remState.on ? `Promemoria attivo: ogni ${WEEKDAYS[remState.day - 1].toLowerCase()} alle ${pad(remState.hour)}:00` : "Promemoria spento");
       } catch (x) { showErr(err, x.msg || "Connettiti a internet per salvare."); b.disabled = false; }
     }
     if (b.id === "rem-test") {
@@ -738,6 +892,71 @@
       try { await api("/api/reminders/test"); toast(`Email di prova inviata a ${remState.to.join(", ")}`); }
       catch (x) { showErr(err, x.msg || "Connettiti a internet per inviare la prova."); }
       finally { b.disabled = false; b.textContent = "Invia una prova adesso"; }
+    }
+  });
+
+  // Automatic payment reminders to customers (sent by the server, off until turned on here).
+  let prmState = null, prmErr = "";
+  const prmEl = document.createElement("section");
+  prmEl.className = "panel wide"; prmEl.id = "prm-panel"; keepTyping(prmEl);
+  function paintPrm() {
+    delete prmEl.dataset.typed;
+    const s = prmState, title = "<h2>Promemoria di pagamento ai clienti</h2>";
+    if (!s) { prmEl.innerHTML = `${title}<p class="muted">${prmErr ? esc(prmErr) : "Caricamento…"}</p>`; return; }
+    const opt = (v, cur, l) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`, will = s.plan.filter((c) => c.send), wont = s.plan.filter((c) => !c.send);
+    const list = (xs, sub) => `<ul class="prm-list">${xs.map((c) => `<li><span><b>${esc(c.client)}</b><small>${esc(sub(c))}</small></span><span class="mono">${esc(c.total)}</span></li>`).join("")}</ul>`;
+    prmEl.innerHTML = `${title}
+      <p>Nel giorno scelto Lumia scrive a ogni cliente che ha ancora qualcosa da pagare: una sola email con tutti i suoi lavori, gli importi e come pagare. Quando segni «Ha pagato», quel lavoro non viene più ricordato.</p>
+      ${s.mail ? `<p class="hint">Inviati da ${esc(s.from)}.</p>` : NO_MAIL}
+      <label class="check"><input type="checkbox" id="prm-on" ${s.on ? "checked" : ""}><span>Invia i promemoria ai clienti in automatico</span></label>
+      <div class="grid3">
+        <div class="field"><label for="prm-day">Giorno</label><select id="prm-day">${WEEKDAYS.map((d, i) => opt(i + 1, s.day, d)).join("")}</select></div>
+        <div class="field"><label for="prm-hour">Ora</label><select id="prm-hour">${Array.from({ length: 24 }, (_, h) => opt(h, s.hour, `${pad(h)}:00`)).join("")}</select></div>
+        <div class="field"><label for="prm-every">Ogni</label><select id="prm-every">${[1, 2, 3, 4].map((n) => opt(n, s.every, n === 1 ? "settimana" : `${n} settimane`)).join("")}</select></div>
+      </div>
+      <p class="hint">Meglio un giorno dopo il promemoria all'ufficio: così avete il tempo di segnare chi ha già pagato.</p>
+      <div class="grid2">
+        <div class="field"><label for="prm-after">Giorni dalla fine del lavoro</label><input id="prm-after" class="mono" inputmode="numeric" maxlength="3" autocomplete="off" value="${esc(s.after)}"><span class="hint">Prima di allora il lavoro non viene ricordato.</span></div>
+        <div class="field"><label for="prm-max">Al massimo</label><select id="prm-max">${[...new Set([1, 2, 3, 4, 6, 8, 12, ...(s.max ? [s.max] : [])])].sort((a, b) => a - b).map((n) => opt(n, s.max, n === 1 ? "1 promemoria" : `${n} promemoria`)).join("")}${opt(0, s.max, "Finché non paga")}</select><span class="hint">Per gli stessi lavori.</span></div>
+      </div>
+      <label class="check"><input type="checkbox" id="prm-invoiced" ${s.invoiced ? "checked" : ""}><span>Solo lavori segnati «Fatturato»</span></label>
+      ${textFields("prm", s, s.defaults.subject, s.defaults.message)}
+      <div class="prm-next"><h3>${s.on ? "Prossimo invio" : "Se fosse attivo"}: ${esc(fmtShort(s.next))} alle ${pad(s.hour)}:00</h3>
+        ${will.length ? list(will, (c) => `${c.n} ${c.n === 1 ? "lavoro" : "lavori"} · ${c.to.join(", ")}`) : `<p class="hint">Nessun cliente da avvisare.</p>`}
+        ${wont.length ? `<h4 class="eyebrow">Non lo ricevono</h4>${list(wont, (c) => c.why)}` : ""}
+        ${s.notInvoiced ? `<p class="hint">${s.notInvoiced === 1 ? "1 lavoro concluso e non pagato non è ancora segnato «Fatturato»: resta fuori." : `${s.notInvoiced} lavori conclusi e non pagati non sono ancora segnati «Fatturato»: restano fuori.`}</p>` : ""}</div>
+      ${s.log.length ? `<details class="more"><summary>Ultimi invii</summary><ul class="prm-list">${s.log.map((x) => `<li><span><b>${esc(x.client)}</b><small>${fmtShort(x.day)} · ${esc((x.to || []).join(", "))}${x.error ? ` · ${esc(x.error)}` : ""}</small></span><span class="pill ${x.ok ? "paid" : "over"}">${x.ok ? "Inviata" : "Non inviata"}</span></li>`).join("")}</ul></details>` : ""}
+      <div class="err" id="prm-err" hidden></div>
+      <p class="hint">${s.testTo.length ? `La prova arriva a ${esc(s.testTo.join(", "))}, mai ai clienti.` : ""}</p>
+      <div class="sheet-foot"><button class="btn" type="button" id="prm-preview">Anteprima</button><button class="btn" type="button" id="prm-test" ${s.mail && s.testTo.length ? "" : "disabled"}>Invia una prova all'ufficio</button><button class="btn primary" type="button" id="prm-save">Salva</button></div>`;
+  }
+  async function loadPayReminders() {
+    if (!isAdmin()) return;
+    try { prmState = await api("/api/payment-reminders", { method: "GET" }); prmErr = ""; }
+    catch (e) { prmErr = e.status ? e.msg : "Connettiti a internet per vedere i promemoria ai clienti."; }
+    if (canRedraw(prmEl)) paintPrm();
+  }
+  prmEl.addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b || b.disabled) return;
+    const err = $("#prm-err"), texts = { subject: $("#prm-subject").value.trim(), message: $("#prm-message").value.trim() }; showErr(err, "");
+    if (b.id === "prm-preview") {
+      const r = await mailPreview("/api/payment-reminders/preview", texts, $("#pp-prev"), err); // in its own dialog: a frame in this page would reload at every redraw
+      if (r) { $("#pp-subject").textContent = r.subject; openSheet("#d-prmprev"); }
+    }
+    if (b.id === "prm-test") {
+      b.disabled = true; b.textContent = "Invio…";
+      try { const r = await api("/api/payment-reminders/test", { body: texts }); toast(`Prova inviata a ${r.to.join(", ")}`); }
+      catch (x) { showErr(err, x.msg || "Connettiti a internet per inviare la prova."); }
+      finally { b.disabled = false; b.textContent = "Invia una prova all'ufficio"; }
+    }
+    if (b.id === "prm-save") {
+      const after = $("#prm-after").value.trim();
+      if (!/^\d{1,3}$/.test(after) || Number(after) > 365) { $("#prm-after").focus(); return showErr(err, "Scrivi dopo quanti giorni, da 0 a 365."); }
+      b.disabled = true;
+      try {
+        prmState = await api("/api/payment-reminders", { body: { on: $("#prm-on").checked, day: Number($("#prm-day").value), hour: Number($("#prm-hour").value), every: Number($("#prm-every").value), after: Number(after), max: Number($("#prm-max").value), invoiced: $("#prm-invoiced").checked, ...texts } });
+        paintPrm(); toast(prmState.on ? `Promemoria ai clienti attivi: il prossimo invio è ${fmtShort(prmState.next)}` : "Promemoria ai clienti spenti");
+      } catch (x) { showErr(err, x.msg || "Connettiti a internet per salvare."); b.disabled = false; }
     }
   });
 
@@ -750,13 +969,14 @@
   // Settings: who issues the invoices, and where customers pay the agency (kept on the server, used by its emails).
   let billState = null, billErr = "";
   const billEl = document.createElement("section");
-  billEl.className = "panel wide"; billEl.id = "bill-panel";
+  billEl.className = "panel wide"; billEl.id = "bill-panel"; keepTyping(billEl);
   function paintBill() {
+    delete billEl.dataset.typed;
     const s = billState;
     if (!s) { billEl.innerHTML = `<h2>Fatture e pagamenti dei clienti</h2><p class="muted">${billErr ? esc(billErr) : "Caricamento…"}</p>`; return; }
     billEl.innerHTML = `<h2>Fatture e pagamenti dei clienti</h2>
       <p>Da Agenzia, su ogni cliente: <b>Chiedi fattura</b> manda all'amministrazione i dati del cliente e i lavori da fatturare; <b>Email al cliente</b> gli manda cosa deve pagare, a chi, e i pagamenti già ricevuti.</p>
-      ${s.mail ? `<p class="hint">Le email partono da ${esc(s.from)}.</p>` : `<p class="ag-miss">Il server non ha ancora un account di posta da cui inviare (SMTP in lumia.env). Intanto puoi salvare questi dati e vedere l'anteprima delle email.</p>`}
+      ${s.mail ? `<p class="hint">Le email partono da ${esc(s.from)}.</p>` : NO_MAIL}
       <div class="field"><label for="bill-to">Email dell'amministrazione (chi fa le fatture)</label><input id="bill-to" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="amministrazione@esempio.it" value="${esc((s.to || []).join(", "))}"><span class="hint">Separati da una virgola, fino a 5.</span></div>
       <fieldset class="terms"><legend>Dove i clienti pagano l'agenzia</legend>
         <div class="grid2">
@@ -772,7 +992,7 @@
     if (!isAdmin()) return billState;
     try { billState = await api("/api/billing", { method: "GET" }); billErr = ""; }
     catch (e) { billErr = e.status ? e.msg : "Connettiti a internet per vedere queste impostazioni."; }
-    if (!billEl.querySelector("input:focus, textarea:focus")) paintBill();
+    if (canRedraw(billEl)) paintBill();
     return billState;
   }
   billEl.addEventListener("click", async (e) => {
@@ -798,6 +1018,7 @@
     const c = clientRec(clEditing) || {};
     $("#cl-name").textContent = clEditing;
     for (const k of CL_FIELDS) $("#cl-" + k).value = c[k] || (k === "country" ? "Italia" : k === "company" ? clEditing : "");
+    $("#cl-noremind").checked = !!c.noReminders;
     showErr($("#cl-err"), "");
     openSheet("#d-client"); $("#cl-company").focus();
   }
@@ -814,7 +1035,7 @@
     if (v.sdi && !/^[A-Z0-9]{6,7}$/.test(v.sdi)) { $("#cl-sdi").focus(); return showErr(err, "Il codice destinatario SDI ha 7 caratteri (6 per la pubblica amministrazione)."); }
     attempt(e.currentTarget, err, async () => {
       const prev = clientRec(clEditing);
-      await save("clients", { ...(prev || {}), ...v, name: prev?.name || clEditing });
+      await save("clients", { ...(prev || {}), ...v, noReminders: $("#cl-noremind").checked, name: prev?.name || clEditing });
       $("#d-client").close(); toast("Dati del cliente salvati");
       if ($("#d-invoice").open) paintInvoice();
       if ($("#d-cmail").open) { if (!$("#cm-to").value.trim()) $("#cm-to").value = v.email; paintCmail(); }
@@ -975,7 +1196,7 @@
       : isIOS ? `<p>Su iPhone o iPad: in Safari tocca <b>Condividi</b>, poi <b>Aggiungi alla schermata Home</b>. Si aprirà come un'app e funzionerà anche senza campo.</p>`
       : `<p>In Chrome o Edge usa l'icona di installazione nella barra degli indirizzi, oppure dal menu <b>Installa app</b> / <b>Aggiungi a schermata Home</b>. Su iPhone usa <b>Condividi → Aggiungi alla schermata Home</b> in Safari.</p>`;
     const ag = document.activeElement?.id === "agency" ? document.activeElement : null;
-    const remFocus = remEl.contains(document.activeElement) ? document.activeElement : billEl.contains(document.activeElement) ? document.activeElement : null;
+    const remFocus = [mailEl, remEl, prmEl, billEl].some((x) => x.contains(document.activeElement)) ? document.activeElement : null;
     const agencyDraft = ag ? [ag.value, ag.selectionStart ?? ag.value.length] : null; // keep typing across a background redraw
     el.innerHTML = `
       <section class="panel">
@@ -1027,10 +1248,14 @@
             <button class="btn sm ${a.disabled ? "" : "danger"}" type="button" data-act="toggle-disabled" data-id="${a.id}">${a.disabled ? "Riattiva" : "Disattiva"}</button>`}`}
           </div></div>`).join("")}</div>
       </section>
+      <div id="mail-slot"></div>
       <div id="rem-slot"></div>
+      <div id="prm-slot"></div>
       <div id="bill-slot"></div>
       ${placesPanel()}
       <section class="panel wide" id="activity">${activityShell()}</section>` : ""}`;
+    if ($("#mail-slot")) { $("#mail-slot").replaceWith(mailEl); if (!mailEl.firstChild) paintMail(); }
+    if ($("#prm-slot")) { $("#prm-slot").replaceWith(prmEl); if (!prmEl.firstChild) paintPrm(); }
     if ($("#rem-slot")) { $("#rem-slot").replaceWith(remEl); if (!remEl.firstChild) paintRem(); }
     if ($("#bill-slot")) { $("#bill-slot").replaceWith(billEl); if (!billEl.firstChild) paintBill(); }
     remFocus?.focus();
@@ -1066,7 +1291,7 @@
     $("#dt-title").textContent = p.name;
     const sortD = (a, c) => (c.date || "").localeCompare(a.date || "");
     const shifts = state.shifts.filter((s) => s.personId === id).sort(sortD);
-    const pays = state.payments.filter((s) => s.personId === id).sort(sortD);
+    const pays = allPayments(id).sort(sortD);
     const recs = state.receipts.filter((s) => s.personId === id).sort(sortD);
     if (!seesPay(id)) {
       $("#dt-body").innerHTML = `
@@ -1101,7 +1326,7 @@
       </div>
       ${fees.length ? `<h4 class="eyebrow">Compensi per lavoro</h4>
       <div class="tablebox"><table><thead><tr><th>Data</th><th>Lavoro</th><th class="n">Compenso</th></tr></thead><tbody>
-        ${fees.map((f) => `<tr><td>${jobRange(f.j)}</td><td><button class="btn quiet sm" type="button" data-act="job-open" data-id="${f.j.id}">${esc(jobLabel(f.j))}</button>${jobEnd(f.j) > isoDay() ? `<span class="sub">dovuto a fine lavoro</span>` : ""}</td><td class="n">${money(f.amount)}${feeBtn(f.j, id, "Modifica")}</td></tr>`).join("")}
+        ${fees.map((f) => `<tr><td>${jobRange(f.j)}</td><td><button class="btn quiet sm" type="button" data-act="job-open" data-id="${f.j.id}">${esc(jobLabel(f.j))}</button>${paidByClient(f.j, id) ? `<span class="sub">lo paga il cliente</span>` : jobEnd(f.j) > isoDay() ? `<span class="sub">dovuto a fine lavoro</span>` : ""}</td><td class="n">${money(f.amount)}${feeBtn(f.j, id, "Modifica")}</td></tr>`).join("")}
       </tbody></table></div>` : ""}
       <h4 class="eyebrow">Ore · ${hrs(b.hAll)} in totale${b.hPend ? ` · + ${hrs(b.hPend)} in attesa di approvazione` : ""}</h4>
       ${shifts.length ? `<div class="tablebox"><table><thead><tr><th>Data</th><th>Lavoro · posizione</th><th class="n">Ore</th><th class="n">Guadagnato</th></tr></thead><tbody>
@@ -1626,7 +1851,7 @@
     const person = state.people.find((p) => p.id === pid) || { name: personName(pid) };
     const shifts = state.shifts.filter((s) => s.personId === pid && countsForPay(s));
     const recs = state.receipts.filter((r) => r.personId === pid);
-    const pays = state.payments.filter((p) => p.personId === pid);
+    const pays = allPayments(pid);
     const paidBackOn = (r) => r.reimbursedAt || r.date || "";
     const back = recs.filter((r) => r.status === "reimbursed");
     let opening = 0;
@@ -1933,7 +2158,7 @@ ${docCss()}
     const desc = (a, c) => (c.date || "").localeCompare(a.date || "") || (c.createdAt || 0) - (a.createdAt || 0);
     const shifts = state.shifts.filter((s) => s.personId === p.id).sort(desc);
     const recs = state.receipts.filter((r) => r.personId === p.id).sort(desc);
-    const pays = state.payments.filter((x) => x.personId === p.id).sort(desc);
+    const pays = allPayments(p.id).sort(desc);
     const waitMonth = shifts.filter((s) => approvalOf(s) === "pending" && (s.date || "").startsWith(m)).reduce((a, s) => a + (Number(s.hours) || 0), 0);
     const rejected = shifts.filter((s) => approvalOf(s) === "rejected");
     const live = p.location && p.locationAt && Date.now() - p.locationAt < 12 * 3600e3;
@@ -2178,6 +2403,10 @@ ${docCss()}
       "mail.invoice": `ha chiesto all'amministrazione la fattura per ${esc(i.client || "un cliente")} (${i.n} ${i.n === 1 ? "lavoro" : "lavori"}, <span class="mono">${money(i.total)}</span>)`,
       "mail.customer": `ha inviato a ${esc(i.client || "un cliente")} il riepilogo dei pagamenti${i.n ? ` (da pagare <span class="mono">${money(i.total)}</span>)` : ""}`,
       "reminders.edit": i.on ? `ha impostato il promemoria settimanale via email (${i.n} ${i.n === 1 ? "indirizzo" : "indirizzi"})` : "ha spento il promemoria settimanale via email",
+      "mail.payreminder": `ha inviato a ${esc(i.client || "un cliente")} il promemoria automatico di pagamento (${i.n} ${i.n === 1 ? "lavoro" : "lavori"}, <span class="mono">${money(i.total)}</span>)`,
+      "payreminders.edit": i.on ? `ha attivato i promemoria di pagamento ai clienti (${(WEEKDAYS[i.day - 1] || "").toLowerCase()} alle ${pad(i.hour || 0)}:00)` : "ha spento i promemoria di pagamento ai clienti",
+      "mail.account": `ha impostato l'account di posta ${esc(i.addr || "")} (${esc(i.host || "")})`,
+      "mail.accountremove": i.server ? "ha rimesso l'account di posta del server" : "ha rimosso l'account di posta",
       "account.add": `ha creato un accesso ${i.role === "admin" ? "amministratore" : "collaboratore"} per ${T}`,
       "account.link": `ha collegato l'accesso di ${T} a ${P}`,
       "account.unlink": `ha scollegato l'accesso di ${T} da ${P}`,
@@ -2255,7 +2484,7 @@ ${docCss()}
     else if (kind === "receipts") download(`ricevute-${isoDay()}.csv`, [["Data", "Persona", "Categoria", "Descrizione", "Importo", "Stato", "Rimborsato il"],
       ...receiptsShown().map((r) => [r.date, personName(r.personId), catLabel(catOf(r)), r.description, r.amount, r.status === "reimbursed" ? "Rimborsato" : "Da rimborsare", r.reimbursedAt || ""])]);
     else download(`pagamenti-${isoDay()}.csv`, [["Data", "Persona", "Metodo", "Nota", "Compensi", "Ricevute", "Totale"],
-      ...state.payments.filter((p) => !ui.pPerson || p.personId === ui.pPerson).sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((p) => [p.date, personName(p.personId), methodLabel(p.method), p.note, p.amount, p.receiptsAmount || 0, round2((p.amount || 0) + (p.receiptsAmount || 0))])]);
+      ...allPayments(ui.pPerson).sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((p) => [p.date, personName(p.personId), methodLabel(p.method), p.note, p.amount, p.receiptsAmount || 0, round2((p.amount || 0) + (p.receiptsAmount || 0))])]);
   }));
 
   // ---------- Jobs (bookings) & client billing ----------
@@ -2289,7 +2518,7 @@ ${docCss()}
     const recs = state.receipts.filter((r) => r.jobId === j.id);
     const paid = shifts.filter(counts); // hours waiting for approval aren't billed or costed yet
     const hours = paid.reduce((a, s) => a + (Number(s.hours) || 0), 0);
-    const wages = paid.reduce((a, s) => a + shiftCost(s), 0) + crewOf(j).reduce((a, pid) => a + (jobFee(j, pid) || 0), 0);
+    const wages = paid.reduce((a, s) => a + shiftCost(s), 0) + crewOf(j).reduce((a, pid) => a + (paidByClient(j, pid) ? 0 : jobFee(j, pid) || 0), 0);
     const exp = recs.reduce((a, r) => a + (Number(r.amount) || 0), 0);
     const billed = j.billing === "hourly" ? hours * (Number(j.clientRate) || 0) : Number(j.fee) || 0;
     return { shifts, recs, hours, wages: round2(wages), exp: round2(exp), billed: round2(billed), cost: round2(wages + exp), margin: round2(billed - wages - exp) };
@@ -2300,8 +2529,8 @@ ${docCss()}
   function crewPay(j) {
     const ids = [...new Set([...crewOf(j), ...state.shifts.filter((s) => s.jobId === j.id && state.people.some((p) => p.id === s.personId)).map((s) => s.personId)])];
     return ids.map((pid) => {
-      const fee = jobFee(j, pid);
-      const earned = round2(fee !== null ? fee : state.shifts.filter((s) => s.jobId === j.id && s.personId === pid && counts(s)).reduce((a, s) => a + shiftCost(s), 0));
+      const fee = jobFee(j, pid), direct = paidByClient(j, pid); // direct: the customer pays them, not us
+      const earned = round2(direct ? 0 : fee !== null ? fee : state.shifts.filter((s) => s.jobId === j.id && s.personId === pid && counts(s)).reduce((a, s) => a + shiftCost(s), 0));
       const pays = state.payments.filter((x) => x.jobId === j.id && x.personId === pid);
       const paid = round2(pays.reduce((a, x) => a + (Number(x.amount) || 0), 0));
       const manual = j.crewPaid?.[pid] || "";
@@ -2310,9 +2539,9 @@ ${docCss()}
       // The person's fattura to the agency for this job (date it arrived), ticked by the office.
       const fattura = j.crewInvoice?.[pid] || "";
       // A fee isn't due until the job ends (later); a booked model with no fee entered is flagged (noFee).
-      const later = !done && fee > 0.004 && jobEnd(j) > isoDay();
+      const later = !done && !direct && fee > 0.004 && jobEnd(j) > isoDay();
       const noFee = !done && fee === null && earned < 0.005 && isModel(state.people.find((p) => p.id === pid));
-      return { pid, earned, fee, paid, manual, done, at, fattura, later, noFee, due: done ? 0 : round2(Math.max(0, earned - paid)), idle: !done && (later || earned < 0.005) };
+      return { pid, earned, fee, direct, paid, manual, done, at, fattura, later, noFee, due: done ? 0 : round2(Math.max(0, earned - paid)), idle: !done && (later || earned < 0.005) };
     });
   }
   function settle(j) {
@@ -2518,7 +2747,7 @@ ${docCss()}
     for (const s of state.shifts) if (counts(s) && !known.has(s.jobId)) { const r = at(s.date); if (r) r.profit -= shiftCost(s); }
     for (const x of state.receipts) if (!known.has(x.jobId)) { const r = at(x.date); if (r) r.profit -= Number(x.amount) || 0; }
     const inPayment = new Set(state.payments.flatMap((p) => p.receiptIds || []));
-    for (const p of state.payments) { const r = at(p.date); if (r) r.out += (Number(p.amount) || 0) + (Number(p.receiptsAmount) || 0); }
+    for (const p of allPayments()) { const r = at(p.date); if (r) r.out += (Number(p.amount) || 0) + (Number(p.receiptsAmount) || 0); }
     for (const x of state.receipts) if (x.status === "reimbursed" && !inPayment.has(x.id)) { const r = at(x.reimbursedAt || x.date); if (r) r.out += Number(x.amount) || 0; }
     for (const r of rows.values()) for (const [f] of AG_COLS) r[f] = round2(r[f]);
     return [...rows.values()];
@@ -2688,7 +2917,7 @@ ${docCss()}
       <h4 class="eyebrow">Prenotati · ${crew.length}</h4>${modelAbsent(j) ? `<p>${absentPill(j)}</p>` : ""}
       ${crew.length ? `<div class="crew">${crew.map((pid) => {
         const p = state.people.find((x) => x.id === pid), h = hoursBy.get(pid) || 0;
-        return `<div class="crew-row"><div class="who"><button class="comp-name" type="button" data-act="detail" data-id="${pid}">${esc(p.name)}</button><span>${roleLabel(p.role)}${seesPay(pid) ? ` · ${h ? hrs(h) + " registrate" : "nessuna ora registrata"}${jobFee(j, pid) !== null ? ` · compenso ${money(jobFee(j, pid))}` : ""}` : ""}</span></div>
+        return `<div class="crew-row"><div class="who"><button class="comp-name" type="button" data-act="detail" data-id="${pid}">${esc(p.name)}</button><span>${roleLabel(p.role)}${seesPay(pid) ? ` · ${h ? hrs(h) + " registrate" : "nessuna ora registrata"}${jobFee(j, pid) !== null ? ` · compenso ${money(jobFee(j, pid))}${paidByClient(j, pid) ? " dal cliente" : ""}` : ""}` : ""}</span></div>
           <button class="btn sm" type="button" data-act="job-log" data-id="${j.id}" data-person="${pid}">${ICON.clock}Registra ore</button></div>`;
       }).join("")}</div>` : modelAbsent(j) ? "" : `<p class="muted">Ancora nessuno prenotato.${a ? " Modifica il lavoro per prenotare le persone." : ""}</p>`}
       <h4 class="eyebrow">Ore su questo lavoro · ${hrs(mm.hours)}</h4>
@@ -2711,11 +2940,11 @@ ${docCss()}
     const st = settle(j), inv = invOf(j);
     const rows = st.crew.map((c) => {
       const state_ = c.done ? `<span class="pill paid">Pagato${c.at ? ` · ${fmtShort(c.at)}` : ""}</span>` : c.later ? `<span class="pill wait">Dovuto a fine lavoro</span>`
-        : c.noFee ? `<span class="pill owed">Compenso da inserire</span>` : c.idle ? `<span class="pill wait">${c.fee !== null ? "Nessun compenso" : "Nessuna ora approvata"}</span>`
+        : c.noFee ? `<span class="pill owed">Compenso da inserire</span>` : c.direct ? `<span class="pill inv">Lo paga il cliente</span>` : c.idle ? `<span class="pill wait">${c.fee !== null ? "Nessun compenso" : "Nessuna ora approvata"}</span>`
         : `<span class="pill owed">Da pagare ${money(c.due)}</span>${!st.clientPaid ? `<span class="sp-note">il cliente non ha ancora pagato</span>` : !c.fattura ? `<span class="sp-note">manca la fattura</span>` : `<span class="sp-note ok">pronto da pagare</span>`}`;
       const acts = j.archived ? "" : c.manual ? `<button class="btn quiet sm" type="button" data-act="job-unmark" data-id="${j.id}" data-person="${c.pid}">Annulla</button>`
         : c.done || c.idle ? "" : `<button class="btn sm primary" type="button" data-act="job-pay" data-id="${j.id}" data-person="${c.pid}">${ICON.card}Paga</button><button class="btn quiet sm" type="button" data-act="job-mark" data-id="${j.id}" data-person="${c.pid}" title="Già pagato in altro modo">Già pagato</button>`;
-      return `<li><span class="sp-who"><b>${esc(personName(c.pid))}</b><span class="mono">${money(c.earned)}${c.paid && !c.done ? ` · pagati ${money(c.paid)}` : ""}</span></span>${c.idle && !c.fattura ? "" : fatBtn(j, c)}<span class="sp-state">${state_}</span><span class="sp-acts">${feeBtn(j, c.pid, c.noFee ? "Inserisci compenso" : undefined)}${acts}</span></li>`;
+      return `<li><span class="sp-who"><b>${esc(personName(c.pid))}</b><span class="mono">${money(c.direct ? c.fee : c.earned)}${c.paid && !c.done ? ` · pagati ${money(c.paid)}` : ""}</span></span>${c.idle && !c.fattura ? "" : fatBtn(j, c)}<span class="sp-state">${state_}</span><span class="sp-acts">${feeBtn(j, c.pid, c.noFee ? "Inserisci compenso" : undefined)}${acts}</span></li>`;
     }).join("");
     const foot = j.archived
       ? `<div class="settle-foot done"><span><b>Archiviato${j.archivedAt ? ` il ${fmtDate(j.archivedAt)}` : ""}.</b> Cliente e squadra pagati.</span><button class="btn sm" type="button" data-act="job-unarchive" data-id="${j.id}">Ripristina</button></div>`
@@ -2727,7 +2956,7 @@ ${docCss()}
         <div class="seg" role="group" aria-label="Pagamento del cliente">${Object.entries(INV).map(([v, l]) => `<button type="button" data-act="job-inv" data-id="${j.id}" data-v="${v}" aria-pressed="${inv === v}" ${j.archived ? "disabled" : ""}>${v === "paid" ? "Ha pagato" : l}</button>`).join("")}</div>
       </div>
       <div class="settle-side">
-        <div class="settle-h"><span class="step ${st.crewDone && st.nOwed ? "ok" : ""}">2</span><div><h4>Fatture e pagamenti della squadra</h4><p>${!st.nOwed ? "Ancora niente da pagare su questo lavoro." : `${st.crewDone ? "Tutti pagati" : `${st.nPaid} su ${st.nOwed} pagati`} · ${st.nFat === st.nOwed ? "tutte le fatture ricevute" : `${st.nFat} su ${st.nOwed} fatture ricevute`}.`}</p></div></div>
+        <div class="settle-h"><span class="step ${st.crewDone && st.nOwed ? "ok" : ""}">2</span><div><h4>Fatture e pagamenti della squadra</h4><p>${!st.nOwed ? (st.crew.some((c) => c.direct) ? "I modelli li paga il cliente: noi non dobbiamo niente." : "Ancora niente da pagare su questo lavoro.") : `${st.crewDone ? "Tutti pagati" : `${st.nPaid} su ${st.nOwed} pagati`} · ${st.nFat === st.nOwed ? "tutte le fatture ricevute" : `${st.nFat} su ${st.nOwed} fatture ricevute`}.`}</p></div></div>
         ${rows ? `<ul class="settle-people">${rows}</ul>` : ""}
       </div>
       ${foot}
@@ -2886,7 +3115,7 @@ ${docCss()}
     $("#fe-paynote").value = j.payNote || "";
     $("#fe-rows").innerHTML = feePeople(j).map((p) => {
       const c = pay.find((x) => x.pid === p), fee = jobFee(j, p);
-      const note = c.manual ? `segnato come già pagato il ${fmtShort(c.manual)}` : c.paid ? `già pagati ${money(c.paid)}` : fee === null && c.earned ? `dalle ore: ${money(c.earned)}` : "";
+      const note = c.direct ? "lo paga il cliente direttamente" : c.manual ? `segnato come già pagato il ${fmtShort(c.manual)}` : c.paid ? `già pagati ${money(c.paid)}` : fee === null && c.earned ? `dalle ore: ${money(c.earned)}` : "";
       return `<div class="payrow"><label for="fe-${esc(p)}">${esc(personName(p))}${note ? `<small>${note}</small>` : ""}</label><input id="fe-${esc(p)}" data-pay="${esc(p)}" class="money-in" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Importo" value="${fee ?? ""}"></div>`;
     }).join("");
     showErr($("#fe-err"), "");
@@ -2922,6 +3151,7 @@ ${docCss()}
     const notes = [];
     if (noFee) notes.push(noFee === 1 ? "1 compenso da inserire" : `${noFee} compensi da inserire`);
     if (key !== "paid" && st.nPaid) notes.push(`${st.nPaid} su ${st.nOwed} già pagati`);
+    if (st.crew.some((c) => c.direct)) notes.push("i modelli li paga il cliente");
     if (key === "received" && st.crew.some((c) => c.later)) notes.push("compensi dovuti a fine lavoro");
     // Paid with a payment not tied to this job: say so, or they'd be paid twice.
     const covered = key === "topay" ? owed.filter((c) => (bal.get(c.pid)?.wageDue || 0) < c.due - 0.004) : [];
@@ -3409,7 +3639,7 @@ ${docCss()}
     ui.tab = TABS.includes(h) ? h : isAdmin() ? "calendar" : staffMe() ? "me" : "team";
     $$(".nav a, .gear").forEach((a) => (a.dataset.tab === ui.tab || (a.dataset.tab === "team" && ui.tab === "me") ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
     $$("[data-view]").forEach((v) => (v.hidden = v.dataset.view !== ui.tab));
-    if (ui.tab === "settings") { act.loaded = false; loadAccounts(); loadReminders(); loadBilling(); }
+    if (ui.tab === "settings") { act.loaded = false; loadAccounts(); loadReminders().then(loadMail); loadPayReminders(); loadBilling(); }
     render();
     window.scrollTo(0, 0);
   }
@@ -3426,7 +3656,8 @@ ${docCss()}
   async function enter(user) {
     const prev = await meta.get("me");
     if (prev && prev.id !== user.id) { await idb.wipe(); await loadState(); } // a different person on this device
-    else if (prev && prev.role !== user.role) await meta.set("rev", 0); // role changed: re-fetch (staff copies of jobs carry no billing)
+    // Role or linked person changed: what this login may see is different, so fetch everything again (staff copies carry no billing).
+    else if (prev && (prev.role !== user.role || (prev.personId || null) !== (user.personId || null))) await meta.set("rev", 0);
     me = user; await meta.set("me", user);
     sync.authLost = false;
     if (usesPortal(user)) return showPortal(user);
@@ -3607,9 +3838,12 @@ ${docCss()}
     $("#li-signup").hidden = !site.signups;
   }
 
+  const DATA_V = 2; // raise it when staff start to receive something new, or to repair copies on devices
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=13"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=14"), { scope: ROOT }).catch(() => {});
     await loadSite();
+    // Fetch everything once more when this version needs data that older copies on the device don't have.
+    if ((await meta.get("dataV")) !== DATA_V) { await meta.set("rev", 0); await meta.set("dataV", DATA_V); }
     await loadState();
     sync.last = (await meta.get("lastSync")) || 0;
     const cached = await meta.get("me");

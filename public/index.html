@@ -15,8 +15,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Lumia">
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=13">
-<script src="app.js?v=13" defer></script>
+<link rel="stylesheet" href="styles.css?v=14">
+<script src="app.js?v=14" defer></script>
 </head>
 <body>
 
@@ -536,7 +536,7 @@
         <div class="field"><label for="jf-billing">Il cliente paga</label><select id="jf-billing"><option value="flat">Un compenso fisso</option><option value="hourly">Per ora lavorata</option></select></div>
         <div class="field"><label for="jf-amount" id="jf-amount-lbl">Compenso</label><input id="jf-amount" class="money-in" type="number" min="0" step="0.01" inputmode="decimal"></div>
       </div>
-      <div class="field"><label for="jf-cpays">I modelli li paga</label><select id="jf-cpays"><option value="agency">L'agenzia (il cliente paga tutto all'agenzia)</option><option value="models">Il cliente, direttamente ai modelli</option></select><span class="hint">Serve per l'email al cliente: gli dice a chi pagare. Le coordinate dei modelli vengono dalla loro scheda.</span></div>
+      <div class="field"><label for="jf-cpays">I modelli li paga</label><select id="jf-cpays"><option value="agency">L'agenzia (il cliente paga tutto all'agenzia)</option><option value="models">Il cliente, direttamente ai modelli</option></select><span class="hint">Se li paga il cliente, i loro compensi non contano tra quanto dobbiamo né tra i costi, e l'importo qui sopra è solo la parte dell'agenzia. L'email al cliente gli dice a chi pagare, con le coordinate dalla scheda dei modelli.</span></div>
       <div class="field"><label for="jf-inv">Fattura</label><select id="jf-inv"><option value="not invoiced">Non fatturato</option><option value="invoiced">Fatturato</option><option value="paid">Pagato</option></select></div>
       </fieldset>
       <div class="field"><label for="jf-notes">Note</label><textarea id="jf-notes" rows="3" placeholder="Guardaroba, parcheggio, a chi chiedere sul set"></textarea></div>
@@ -586,8 +586,9 @@
         <div class="field"><label for="cl-sdi">Codice destinatario (SDI)</label><input id="cl-sdi" class="mono" maxlength="7" autocapitalize="characters" spellcheck="false" autocomplete="off" placeholder="0000000"></div>
         <div class="field"><label for="cl-pec">PEC</label><input id="cl-pec" maxlength="120" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off"></div>
       </div>
-      <div class="field"><label for="cl-email">Email per i pagamenti</label><input id="cl-email" maxlength="300" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="amministrazione@cliente.it"><span class="hint">Dove arriva l'«Email al cliente». Più indirizzi separati da una virgola.</span></div>
+      <div class="field"><label for="cl-email">Email per i pagamenti</label><input id="cl-email" maxlength="300" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="amministrazione@cliente.it"><span class="hint">Dove arrivano l'«Email al cliente» e i promemoria automatici. Più indirizzi separati da una virgola.</span></div>
       <div class="field"><label for="cl-contact">Referente</label><input id="cl-contact" maxlength="120" autocomplete="off" placeholder="Nome di chi riceve l'email"></div>
+      <label class="check"><input type="checkbox" id="cl-noremind"><span>Non inviare promemoria automatici di pagamento a questo cliente</span></label>
       <div class="field"><label for="cl-notes">Note per la fattura</label><textarea id="cl-notes" rows="2" maxlength="1000" placeholder="Es.: indicare il numero d'ordine 4500123"></textarea></div>
       <div class="err" id="cl-err" hidden></div>
       <div class="sheet-foot"><button class="btn" type="button" data-close>Annulla</button><button class="btn primary" type="submit">Salva</button></div>
@@ -629,6 +630,17 @@
       <iframe id="cm-prev" class="mail-prev" sandbox="" title="Anteprima dell'email" hidden></iframe>
       <div class="err" id="cm-err" hidden></div>
       <div class="sheet-foot"><button class="btn" type="button" id="cm-preview">Anteprima</button><button class="btn primary" type="submit" id="cm-send">Invia al cliente</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="d-prmprev">
+  <form class="sheet-form" novalidate>
+    <div class="sheet-head"><h3>Anteprima del promemoria</h3><button class="x" type="button" data-close aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <p class="hint">Oggetto: <b id="pp-subject"></b></p>
+      <iframe id="pp-prev" class="mail-prev" sandbox="" title="Anteprima dell'email"></iframe>
+      <div class="sheet-foot"><button class="btn" type="button" data-close>Chiudi</button></div>
     </div>
   </form>
 </dialog>

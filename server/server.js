@@ -11,6 +11,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { createPortfolios } from "./portfolio.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -420,6 +421,7 @@ function applyChange(user, ch) {
   const rev = q.bumpRev.get().value;
   q.upsertRec.run(ch.c, ch.id, JSON.stringify(data), t, rev, data.deleted ? 1 : 0);
   if (ch.c === "receipts" && data.deleted) fs.rm(photoPath(ch.id), { force: true }, () => {});
+  if (ch.c === "people" && data.deleted) portfolios.forget(ch.id);
   auditChange(user, ch.c, ch.id, prev, data);
   return { result: "ok" };
 }
@@ -556,7 +558,9 @@ function handleSync(user, body) {
   const more = rows.length > LIMIT;
   const page = rows.slice(0, LIMIT);
   const rev = more ? page[page.length - 1].rev : q.curRev.get().value;
-  return { rev, more, denied, records: page.map((r) => ({ c: r.c, id: r.id, data: redactFor(user, r.c, JSON.parse(r.data)) })), fixes, me: publicUser(user) };
+  return { rev, more, denied, records: page.map((r) => ({ c: r.c, id: r.id, data: redactFor(user, r.c, JSON.parse(r.data)) })), fixes, me: publicUser(user),
+    // How many portfolios the office has to check, or how the person's own one stands.
+    ...(user.role === "admin" ? { portfolios: portfolios.waiting() } : { portfolio: portfolios.brief(user.person_id) }) };
 }
 
 // ---------- Agency address ----------
@@ -616,6 +620,14 @@ function getPhoto(req, res, user, id) {
     fs.createReadStream(file).pipe(res);
   });
 }
+
+// ---------- Portfolios ----------
+// SITE_URL (e.g. https://www.example.com) is the agency's website, for the links to published portfolios.
+const portfolios = createPortfolios({
+  db, dataDir: DATA_DIR, siteUrl: String(process.env.SITE_URL || "").trim(), send, fail, readBody, readJson,
+  getPerson: (id) => { const r = q.getRec.get("people", id); return r && !r.deleted ? JSON.parse(r.data) : null; },
+  audit: (user, verb, personId, info) => writeAudit(user, verb, { personId, info }),
+});
 
 // ---------- Customers ----------
 // A customer sees two things: the requests they sent, and the jobs done for them with the
@@ -771,6 +783,9 @@ async function route(req, res) {
       { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" });
   }
 
+  // Approved portfolios, for the agency's website: no sign-in, and readable from its own address.
+  if (p.startsWith("/api/public/")) return portfolios.open(req, res, p.slice("/api/public/".length));
+
   if (p === "/api/site" && req.method === "GET") {
     return send(res, 200, { site, adminUrl: ADMIN_URL, clientUrl: CLIENT_URL, setupCode: !!SETUP_CODE, signups: SIGNUPS && site !== "admin" });
   }
@@ -913,6 +928,7 @@ async function route(req, res) {
     return send(res, 200, { checkins: rows.map((r) => ({ at: r.at, personId: r.person_id, location: JSON.parse(r.info).location || "" })).filter((c) => c.location) });
   }
 
+  if (await portfolios.handle(req, res, user, p)) return;
   if (p.startsWith("/api/reminders")) return remindersApi(req, res, user, p);
   if (p.startsWith("/api/billing")) return billingApi(req, res, user, p);
   if (p === "/api/mail" || p.startsWith("/api/mail/")) return mailApi(req, res, user, p);

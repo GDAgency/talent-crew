@@ -256,6 +256,7 @@
           if (res.me.personId !== me.personId && res.me.role !== "admin") { await meta.set("rev", 0); syncAgain = true; }
           me = res.me; await meta.set("me", me); paintMe();
         }
+        heardPortfolio(res);
         if (res.denied) toast(res.denied === 1 ? "Una modifica non è consentita al tuo account ed è stata annullata." : `${res.denied} modifiche non sono consentite al tuo account e sono state annullate.`);
         if (res.more || after.length > sent.length) syncAgain = true;
         await loadState();
@@ -485,6 +486,7 @@
   // ---------- Rendering ----------
   function render() {
     if (!me) return;
+    if (location.hash === "#portfolio" && ui.tab !== "portfolio" && hasPortfolio()) return route(); // opened from a link before the first sync
     if (!location.hash.slice(1) && ((ui.tab === "team" && staffMe()) || (ui.tab !== "calendar" && isAdmin()))) return route(); // the first sync just linked this login
     const bal = balances();
     const recOpen = state.receipts.filter((r) => r.status !== "reimbursed" && bal.has(r.personId));
@@ -492,6 +494,8 @@
     const navRec = $("#nav-rec"); navRec.textContent = recOpen.length; navRec.hidden = !recOpen.length;
     const waiting = isAdmin() ? pendingShifts().length : 0;
     const navHrs = $("#nav-hrs"); navHrs.textContent = waiting; navHrs.hidden = !waiting; navHrs.title = `${waiting} in attesa di approvazione`;
+    const toCheck = isAdmin() ? Number(pfNow) || 0 : 0;
+    const navPf = $("#nav-pf"); navPf.textContent = toCheck; navPf.hidden = !toCheck; navPf.title = `${toCheck} portfolio da controllare`;
     $$(".admin").forEach((el) => (el.hidden = !isAdmin()));
     $$(".staff-only").forEach((el) => (el.hidden = isAdmin()));
     paintNav();
@@ -532,6 +536,8 @@
       <div><span class="eyebrow">Posizione segnalata</span><span class="mid">${onJob}<span class="muted">/${state.people.length}</span></span><span class="note">oggi${bookedTodayNote()}</span></div>`;
     const waiting = isAdmin() ? pendingShifts() : [];
     $("#queue-strip").innerHTML = waiting.length ? `<a class="queue-strip" href="#hours">${ICON.clock}<span><b>${waiting.length === 1 ? "1 voce in attesa" : `${waiting.length} voci in attesa`} di approvazione</b> · <span class="mono">${hrs(waiting.reduce((a, s) => a + (Number(s.hours) || 0), 0))}</span> registrate dai collaboratori</span><span class="go">Controlla</span></a>` : "";
+    const toCheck = isAdmin() ? Number(pfNow) || 0 : 0;
+    if (toCheck) $("#queue-strip").innerHTML += `<a class="queue-strip" href="#portfolio">${ICON.cam}<span><b>${toCheck} portfolio</b> da controllare prima che ${toCheck === 1 ? "vada" : "vadano"} sul sito</span><span class="go">Controlla</span></a>`;
 
     const el = $("#board");
     if (!state.people.length) {
@@ -2198,6 +2204,7 @@ ${docCss()}
         <div class="me-list-head"><h2>Coordinate di pagamento</h2>${coordsBtn(p, hasCoords(p) ? "Aggiorna" : "Aggiungi")}</div>
         <p class="paycoords">${hasCoords(p) ? coordsHtml(p) : `<span class="muted">Indica dove ricevere i pagamenti: IBAN, PayPal, oppure a chi pagare al posto tuo.</span>`}</p>
       </section>
+      ${portfolioPanel()}
       <div class="me-cols">
         <section class="panel me-list">
           <div class="me-list-head"><h2>Ore recenti</h2><button class="btn quiet sm" type="button" data-act="my-hours" data-id="${p.id}">Tutte le mie ore</button></div>
@@ -2354,7 +2361,7 @@ ${docCss()}
   }
   function actText(e) {
     // "Sara ha registrato 8,5 h per sé" rather than repeating her name.
-    const own = /^(shift|receipt)\.|^person\.checkin$/.test(e.verb);
+    const own = /^(shift|receipt|portfolio)\.|^person\.checkin$/.test(e.verb);
     const self = own && !!e.personId && accounts?.find((a) => a.id === e.userId)?.personId === e.personId;
     const i = e.info || {}, X = actPerson(e), P = self ? "sé" : X, Di = self ? "" : ` di ${X}`, T = `<b>${esc(i.target || "qualcuno")}</b>`;
     const H = `<span class="mono">${hrs(i.hours)}</span>`, M = `<span class="mono">${money(i.amount)}</span>`;
@@ -2379,6 +2386,10 @@ ${docCss()}
       "person.rate": `ha impostato la tariffa di ${P} a <span class="mono">${money(i.rate)}</span> / h`,
       "person.checkin": i.location ? (self ? `ha segnalato la propria posizione: ${esc(i.location)}` : `ha segnalato ${X} a ${esc(i.location)}`) : `ha cancellato ${self ? "la propria posizione" : `la posizione di ${X}`}`,
       "person.delete": `ha rimosso ${P} dalla squadra`,
+      "portfolio.send": self ? "ha inviato il proprio portfolio all'ufficio" : `ha inviato il portfolio di ${X}`,
+      "portfolio.approve": `ha approvato il portfolio di ${X} per il sito (${i.photos} foto)`,
+      "portfolio.reject": `ha rimandato il portfolio di ${X}${i.note ? ` <span class="muted">“${esc(i.note)}”</span>` : ""}`,
+      "portfolio.offline": self ? "ha tolto il proprio portfolio dal sito" : `ha tolto dal sito il portfolio di ${X}`,
       "settings.edit": `ha impostato la valuta su ${esc(i.currency || "")}`,
       "job.clientpaid": `ha segnato che il cliente ha pagato ${esc(i.title || "un lavoro")}`,
       "job.crewpaid": `ha segnato ${P} come pagato/a per ${esc(i.title || "un lavoro")}`,
@@ -2417,7 +2428,7 @@ ${docCss()}
     }[e.verb] || esc(e.verb);
     return `<b>${esc(e.actor || "Qualcuno")}</b> ${t}`;
   }
-  const actTone = (v) => v === "shift.approve" || v === "receipt.reimburse" ? "ok" : v === "shift.reject" || v.endsWith(".delete") ? "risk" : v.startsWith("payment") ? "money" : v === "shift.add" || v === "receipt.add" ? "new" : "";
+  const actTone = (v) => v === "shift.approve" || v === "receipt.reimburse" || v === "portfolio.approve" ? "ok" : v === "shift.reject" || v === "portfolio.reject" || v.endsWith(".delete") ? "risk" : v.startsWith("payment") ? "money" : v === "shift.add" || v === "receipt.add" ? "new" : "";
   function dayLabel(ms) {
     const d = isoDay(new Date(ms)), today = isoDay(), y = isoDay(new Date(Date.now() - 864e5));
     return d === today ? "Oggi" : d === y ? "Ieri" : fmtShort(d);
@@ -3629,17 +3640,269 @@ ${docCss()}
   });
   $("#cal-role").addEventListener("change", (e) => { cui.role = e.target.value; renderCalendar(); });
 
+  // ---------- Portfolio ----------
+  // A model prepares photos and details here, the office checks them, and only then does the agency's
+  // website show them. Online only: none of it is kept on the device.
+  let pf = null;          // the model's own portfolio, as the server holds it
+  let pfDirty = false;    // details typed and not saved yet
+  let pfBusy = "";        // what is being sent right now
+  let pfList = null;      // the office's list
+  let pfOpen = null;      // the one the office is looking at
+  let pfError = "";
+  let pfNow = null;       // how things stand, from the last sync: { state, online, note } or a number to check
+  const hasPortfolio = () => staffMe() && myPerson().role !== "technician";
+  const pfPhoto = (id) => at("/api/portfolio/photos/" + id);
+  const PF_FIELDS = [["name", "Nome sul sito"], ["city", "Città"], ["height", "Altezza", "cm"], ["bust", "Petto", "cm"], ["waist", "Vita", "cm"], ["hips", "Fianchi", "cm"], ["size", "Taglia"], ["shoes", "Scarpe"], ["hair", "Capelli"], ["eyes", "Occhi"], ["languages", "Lingue"], ["instagram", "Instagram"], ["bio", "Presentazione"]];
+  const pfValue = (v, unit) => (v === undefined || v === "" ? "" : esc(typeof v === "number" ? v.toLocaleString(locale) : v) + (unit ? ` ${unit}` : ""));
+  const pfOnline = (e) => (e.status ? e.msg : "Serve internet per il portfolio. Riprova quando sei online.");
+
+  function resetPortfolio() { pf = pfList = pfOpen = pfNow = null; pfDirty = false; pfBusy = pfError = ""; $("#portfolio").innerHTML = ""; }
+  // The sync says when the other side has done something: refresh what's open.
+  function heardPortfolio(res) {
+    const next = res.portfolios ?? res.portfolio ?? null, changed = stable(next) !== stable(pfNow);
+    pfNow = next;
+    if (changed && ui.tab === "portfolio" && !pfBusy && !$("#d-portfolio").open) loadPortfolio();
+  }
+  async function loadPortfolio() {
+    try {
+      pfError = "";
+      if (isAdmin()) pfList = (await api("/api/portfolios", { method: "GET" })).portfolios;
+      else if (hasPortfolio()) pf = await api("/api/portfolio", { method: "GET" });
+    } catch (e) { pfError = pfOnline(e); }
+    if (ui.tab === "portfolio") paintPortfolio();
+  }
+  function pfPill(state, online) {
+    const [label, cls] = state === "pending" ? ["In attesa dell'ufficio", "wait"] : state === "rejected" ? ["Da correggere", "over"] : state === "approved" ? ["Sul sito", "paid"] : online ? ["Modifiche da inviare", "owed"] : ["Da completare", "wait"];
+    return `<span class="pill ${cls}">${label}</span>`;
+  }
+  function pfText(state, online, note) {
+    const stays = online ? " Intanto sul sito resta la versione approvata." : "";
+    if (state === "pending") return (online ? "L'ufficio sta controllando le modifiche." : "L'ufficio sta controllando il tuo portfolio. Appena lo approva compare sul sito.") + stays;
+    if (state === "approved") return "Il tuo portfolio è sul sito dell'agenzia.";
+    if (state === "rejected") return (note ? "L'ufficio chiede una correzione. Sistema il portfolio e invialo di nuovo." : "L'ufficio ha tolto il portfolio dal sito.") + stays;
+    return online ? "Hai fatto delle modifiche: inviale all'ufficio per aggiornare il sito." + stays : "Aggiungi le foto e i tuoi dati, poi invia tutto all'ufficio. Finché non lo approva, sul sito non compare niente.";
+  }
+  // On the model's own page.
+  function portfolioPanel() {
+    if (!hasPortfolio()) return "";
+    const n = pfNow;
+    return `<section class="panel me-coords">
+        <div class="me-list-head"><h2>Portfolio</h2><a class="btn sm" href="#portfolio">${n ? "Apri" : "Crea il portfolio"}</a></div>
+        <p>${n ? `${pfPill(n.state, n.online)} ${pfText(n.state, n.online, n.note)}` : "Le tue foto e i tuoi dati per il sito dell'agenzia. Compaiono solo dopo l'approvazione dell'ufficio."}</p>
+        ${n?.note && n.state !== "pending" ? `<blockquote class="pf-note">${esc(n.note)}</blockquote>` : ""}
+      </section>`;
+  }
+
+  function paintPortfolio() { if (isAdmin()) paintPfOffice(); else paintPfMine(); }
+  function pfWaitingFor(title, text) {
+    return `<div class="view-head"><div><h1>${title}</h1><p>${text}</p></div></div>` + (pfError
+      ? `<section class="panel"><p>${esc(pfError)}</p><div><button class="btn" type="button" data-act="pf-retry">Riprova</button></div></section>` : `<p class="muted">Caricamento…</p>`);
+  }
+
+  // ----- the model -----
+  function paintPfMine() {
+    const el = $("#portfolio"), head = ["Il mio portfolio", "Le tue foto e i tuoi dati per il sito dell'agenzia. Compaiono solo dopo l'approvazione dell'ufficio."];
+    if (!pf) { el.innerHTML = pfWaitingFor(...head); return; }
+    if (!$("#pf-form")) {
+      const num = (k, label, unit, ph) => `<div class="field"><label for="pf-i-${k}">${label}</label><span class="${unit ? "unit" : ""}"><input id="pf-i-${k}" data-k="${k}" type="number" step="0.5" inputmode="decimal" placeholder="${ph}">${unit ? `<span>${unit}</span>` : ""}</span></div>`;
+      const text = (k, label, max, ph, more = "") => `<div class="field"><label for="pf-i-${k}">${label}</label><input id="pf-i-${k}" data-k="${k}" maxlength="${max}" placeholder="${ph}" ${more}></div>`;
+      const pick = (k, label, list) => `<div class="field"><label for="pf-i-${k}">${label}</label><select id="pf-i-${k}" data-k="${k}"><option value="">Non indicato</option>${list.map((v) => `<option>${esc(v)}</option>`).join("")}</select></div>`;
+      el.innerHTML = `
+        <div class="view-head"><div><h1>${head[0]}</h1><p>${head[1]}</p></div><div class="view-actions"><a class="btn" href="#me">${ICON.person}La mia pagina</a></div></div>
+        <section class="panel pf-box" id="pf-status" aria-live="polite"></section>
+        <section class="panel pf-box">
+          <div class="me-list-head"><h2>Foto <span class="muted mono" id="pf-n"></span></h2><button class="btn primary" type="button" id="pf-add">${ICON.plus}Aggiungi foto</button></div>
+          <p>La prima è la copertina. Luogo e dati del telefono vengono tolti dalle foto prima di salvarle.</p>
+          <input type="file" id="pf-file" accept="image/*" multiple hidden>
+          <div class="err" id="pf-photo-err" role="alert" hidden></div>
+          <ul class="pf-grid" id="pf-photos"></ul>
+        </section>
+        <form class="panel pf-box" id="pf-form" novalidate>
+          <h2>I tuoi dati</h2>
+          <p>Tutto quello che scrivi qui è pubblico una volta approvato. Lascia vuoto ciò che non vuoi mostrare. Telefono e coordinate di pagamento non vengono mai pubblicati.</p>
+          <div class="pf-fields">
+            ${text("name", "Nome sul sito", 60, "Anna Rossi", "required")}${text("city", "Città", 60, "Milano")}
+            ${num("height", "Altezza", "cm", "176")}${num("bust", "Petto", "cm", "84")}${num("waist", "Vita", "cm", "61")}${num("hips", "Fianchi", "cm", "89")}
+            ${text("size", "Taglia", 12, "38")}${num("shoes", "Scarpe", "", "39")}
+            ${pick("hair", "Capelli", pf.hair)}${pick("eyes", "Occhi", pf.eyes)}
+            ${text("languages", "Lingue", 120, "Italiano, inglese")}${text("instagram", "Instagram", 80, "anna.rossi", 'autocapitalize="none" spellcheck="false"')}
+          </div>
+          <div class="field"><label for="pf-i-bio">Presentazione</label><textarea id="pf-i-bio" data-k="bio" rows="4" maxlength="600" placeholder="Esperienze, sfilate, campagne…"></textarea></div>
+          <div class="err" id="pf-err" role="alert" hidden></div>
+          <div class="sheet-foot"><button class="btn primary" type="submit">Salva i dati</button></div>
+        </form>`;
+      pfDirty = false;
+      $("#pf-form").addEventListener("input", () => (pfDirty = true));
+      $("#pf-form").addEventListener("submit", (e) => { e.preventDefault(); attempt(e.currentTarget, $("#pf-err"), async () => { await savePfInfo(); toast("Dati salvati"); }); });
+      $("#pf-add").addEventListener("click", () => $("#pf-file").click());
+      $("#pf-file").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; addPfPhotos(files); });
+    }
+    if (!pfDirty) for (const inp of $$("[data-k]", el)) inp.value = pf.info[inp.dataset.k] ?? "";
+    paintPfStatus(); paintPfPhotos();
+  }
+  function paintPfStatus() {
+    const agreed = $("#pf-ok")?.checked, waiting = pf.state === "pending", can = !waiting && pf.state !== "approved";
+    $("#pf-status").innerHTML = `
+      <div class="pf-line">${pfPill(pf.state, !!pf.live)}${pf.live && pf.url ? `<a href="${esc(pf.url)}" target="_blank" rel="noopener">Vedi sul sito</a>` : ""}</div>
+      <p>${pfText(pf.state, !!pf.live, pf.note)}</p>
+      ${pf.note && !waiting ? `<blockquote class="pf-note">${esc(pf.note)}</blockquote>` : ""}
+      ${can && !pf.consent ? `<label class="check"><input type="checkbox" id="pf-ok" ${agreed ? "checked" : ""}><span>Ho almeno 18 anni e accetto che le foto e i dati che carico qui siano pubblicati sul sito dell'agenzia dopo l'approvazione dell'ufficio. Posso toglierli quando voglio.</span></label>` : ""}
+      <div class="err" id="pf-send-err" role="alert" hidden></div>
+      ${can || pf.live || waiting ? `<div class="sheet-foot">
+        ${pf.live || waiting ? `<button class="btn danger left" type="button" data-act="pf-offline">${pf.live ? "Togli dal sito" : "Annulla l'invio"}</button>` : ""}
+        ${can ? `<button class="btn primary" type="button" data-act="pf-send" ${pfBusy ? "disabled" : ""}>Invia all'ufficio</button>` : ""}</div>` : ""}`;
+  }
+  function paintPfPhotos() {
+    const live = new Set(pf.live?.photos.map((p) => p.id)), cover = pf.photos.find((p) => p.status !== "no")?.id;
+    const tag = (p) => p.status === "no" ? `<span class="pill over">Esclusa dall'ufficio</span>` : live.has(p.id) ? `<span class="pill paid">Sul sito</span>` : `<span class="pill wait">${pf.state === "pending" ? "In attesa" : "Da inviare"}</span>`;
+    $("#pf-n").textContent = pf.photos.length ? `${pf.photos.length}/${pf.max}` : "";
+    const add = $("#pf-add"); add.disabled = !!pfBusy || pf.photos.length >= pf.max; add.lastChild.textContent = pfBusy || "Aggiungi foto";
+    $("#pf-photos").innerHTML = pf.photos.map((p, i) => `<li>
+        <a href="${pfPhoto(p.id)}" target="_blank" rel="noopener"><img src="${pfPhoto(p.id)}" width="${p.w}" height="${p.h}" alt="Foto ${i + 1}"></a>
+        <div class="pf-line">${p.id === cover ? `<span class="pill inv">Copertina</span>` : ""}${tag(p)}</div>
+        <div class="pf-line">${p.id !== cover && p.status !== "no" ? `<button class="btn sm" type="button" data-act="pf-cover" data-id="${p.id}" aria-label="Usa la foto ${i + 1} come copertina">Copertina</button>` : ""}<button class="btn sm danger" type="button" data-act="pf-del" data-id="${p.id}" aria-label="Elimina la foto ${i + 1}">Elimina</button></div>
+      </li>`).join("") || `<li class="pf-none">Ancora nessuna foto.</li>`;
+  }
+  async function savePfInfo() {
+    const info = {};
+    for (const inp of $$("[data-k]", $("#pf-form"))) {
+      if (inp.validity.badInput) throw Object.assign(new Error("number"), { msg: `${inp.labels[0].textContent}: scrivi un numero.` });
+      if (inp.value.trim()) info[inp.dataset.k] = inp.value;
+    }
+    try { pf = await api("/api/portfolio", { body: { info } }); } catch (e) { throw Object.assign(e, { msg: pfOnline(e) }); }
+    pfDirty = false; tellPf(); paintPfMine();
+  }
+  const tellPf = () => { pfNow = { state: pf.state, online: !!pf.live, note: pf.note }; };
+  // Every photo is redrawn as a JPEG of at most 1800 px: quick to load on the site, and without the phone's data.
+  async function pfJpeg(file) {
+    let bmp;
+    try { bmp = await createImageBitmap(file); } catch { throw Object.assign(new Error("unreadable"), { status: 415, msg: "questo formato non si legge qui. Salvala come JPEG e riprova." }); }
+    const s = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas"), g = c.getContext("2d");
+    c.width = Math.max(1, Math.round(bmp.width * s)); c.height = Math.max(1, Math.round(bmp.height * s));
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+    return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("canvas"))), "image/jpeg", 0.86));
+  }
+  async function addPfPhotos(files) {
+    if (!files.length || pfBusy) return;
+    const wrong = [];
+    showErr($("#pf-photo-err"), "");
+    for (const [i, f] of files.entries()) {
+      pfBusy = files.length > 1 ? `Carico ${i + 1} di ${files.length}…` : "Carico…"; paintPfPhotos(); paintPfStatus();
+      try { pf = await api("/api/portfolio/photos", { blob: await pfJpeg(f) }); tellPf(); }
+      catch (e) {
+        wrong.push(`${f.name}: ${e.msg || (e.status ? "non caricata." : "nessuna connessione.")}`);
+        if (!e.status || e.status === 409) break; // offline, or no room left: the others would fail too
+      }
+      if (!me || !pf || !$("#pf-form")) { pfBusy = ""; return; } // signed out meanwhile
+    }
+    pfBusy = ""; paintPfPhotos(); paintPfStatus();
+    showErr($("#pf-photo-err"), wrong.join(" "));
+    const done = files.length - wrong.length;
+    if (done > 0 && !wrong.length) toast(done === 1 ? "Foto aggiunta" : `${done} foto aggiunte`);
+  }
+  async function pfDo(path, body, said) {
+    try { pf = await api("/api/portfolio" + path, { body: body || {} }); tellPf(); paintPfMine(); if (said) toast(said); return true; }
+    catch (e) { toast(pfOnline(e)); return false; }
+  }
+  async function sendPf(btn) {
+    const err = $("#pf-send-err");
+    showErr(err, "");
+    if (!pf.consent && !$("#pf-ok").checked) return showErr(err, "Per inviare il portfolio conferma la casella qui sopra.");
+    btn.disabled = true;
+    try {
+      const consent = pf.consent || $("#pf-ok").checked;
+      if (pfDirty) await savePfInfo(); // what's typed goes too
+      pf = await api("/api/portfolio/send", { body: { consent } });
+      tellPf(); paintPfMine(); toast("Inviato all'ufficio");
+    } catch (e) { btn.disabled = false; showErr($("#pf-send-err"), pfOnline(e)); }
+  }
+
+  // ----- the office -----
+  function paintPfOffice() {
+    const el = $("#portfolio"), head = ["Portfolio", "Le foto e i dati che modelli e modelle vogliono mostrare sul sito. Compare solo quello che approvi qui."];
+    if (!pfList) { el.innerHTML = pfWaitingFor(...head); return; }
+    const n = pfList.filter((p) => p.state === "pending").length;
+    el.innerHTML = `<div class="view-head"><div><h1>${head[0]}</h1><p>${head[1]}</p></div><div class="view-actions"><a class="btn" href="#team">${ICON.person}Persone</a></div></div>
+      ${pfError ? `<p class="err">${esc(pfError)}</p>` : ""}
+      ${pfList.length ? `<section class="queue"><div class="queue-head"><div><h2>${n ? (n === 1 ? "1 da controllare" : `${n} da controllare`) : "Niente da controllare"}</h2><p>${pfList.filter((p) => p.online).length} sul sito</p></div></div>
+        <ul class="q-list">${pfList.map((p) => `<li class="q-row pf-row">
+          ${p.cover ? `<img src="${pfPhoto(p.cover)}" alt="" loading="lazy">` : `<span class="pf-blank"></span>`}
+          <div class="q-main"><div class="q-top"><b>${esc(p.name)}</b>${p.state === "pending" ? `<span class="pill owed">Da controllare</span>` : p.state === "rejected" ? `<span class="pill wait">In correzione</span>` : ""}${p.online ? `<span class="pill paid">Sul sito</span>` : ""}</div>
+            <div class="q-sub">${p.photos} foto${p.sentAt ? ` · ${p.state === "pending" ? "inviato" : "ultimo invio"} ${ago(p.sentAt)}` : ""}${p.online && p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">Vedi sul sito</a>` : ""}</div></div>
+          <div class="q-acts"><button class="btn sm ${p.state === "pending" ? "primary" : ""}" type="button" data-act="pf-open" data-id="${esc(p.personId)}">${p.state === "pending" ? "Controlla" : "Apri"}</button></div>
+        </li>`).join("")}</ul></section>` : empty("Ancora nessun portfolio", "Ogni modello o modella lo prepara da La mia pagina → Portfolio, con il proprio accesso. Quando lo invia, lo trovi qui.")}`;
+  }
+  async function openPf(id) {
+    try { pfOpen = await api("/api/portfolios/" + encodeURIComponent(id), { method: "GET" }); } catch (e) { toast(pfOnline(e)); return loadPortfolio(); }
+    paintPfReview(); openSheet("#d-portfolio").scrollTop = 0;
+  }
+  function paintPfReview() {
+    const v = pfOpen, was = v.live, live = new Set(was?.photos.map((p) => p.id)), decide = v.state !== "draft";
+    const changed = (k) => was && (was.info[k] ?? "") !== (v.info[k] ?? "");
+    const what = { pending: was ? "Ha inviato delle modifiche. Sul sito c'è ancora la versione approvata prima." : "Non è ancora sul sito.", approved: "È sul sito. Puoi cambiare le foto scelte.", rejected: was ? "Rimandato per correzioni. Sul sito c'è ancora la versione approvata prima." : "Rimandato per correzioni. Non è sul sito.", draft: "È sul sito. Sta preparando delle modifiche, che vedrai quando le invia." }[v.state];
+    $("#pr-title").textContent = v.name;
+    $("#pr-body").innerHTML = `
+      <p class="hint">${what}</p>
+      <ul class="pf-grid">${v.photos.map((p, i) => `<li>
+        <a href="${pfPhoto(p.id)}" target="_blank" rel="noopener"><img src="${pfPhoto(p.id)}" width="${p.w}" height="${p.h}" alt="Foto ${i + 1} di ${esc(v.name)}"></a>
+        <div class="pf-line">${decide ? `<label class="pick-all"><input type="checkbox" data-pf="${p.id}" ${p.status === "no" ? "" : "checked"}>Pubblica</label>` : ""}<span class="pill inv" data-cover hidden>Copertina</span>${was && !live.has(p.id) && p.status !== "no" ? `<span class="pill owed">Nuova</span>` : ""}</div></li>`).join("")}</ul>
+      <dl class="kv pf-facts">${PF_FIELDS.filter(([k]) => v.info[k] !== undefined || changed(k)).map(([k, label, unit]) => `<dt>${label}</dt><dd class="${changed(k) ? "pf-new" : ""}">${pfValue(v.info[k], unit) || "<em>tolto</em>"}${changed(k) ? `<span class="sub">prima: ${pfValue(was.info[k], unit) || "vuoto"}</span>` : ""}</dd>`).join("")}</dl>
+      ${decide ? `<div class="field"><label for="pr-note">Nota per ${esc(v.name)}</label><textarea id="pr-note" rows="2" maxlength="500" placeholder="La terza foto è sfocata: puoi cambiarla?">${v.state === "approved" ? "" : esc(v.note)}</textarea><span class="hint">Compare nella sua pagina. Serve per rimandare il portfolio.</span></div>` : ""}
+      <div class="err" id="pr-err" role="alert" hidden></div>
+      <div class="sheet-foot">
+        ${was ? `<button class="btn danger left" type="button" data-act="pf-takeoff">Togli dal sito</button>` : ""}
+        ${decide && v.state !== "approved" ? `<button class="btn" type="button" data-act="pf-reject">Rimanda per correzioni</button>` : ""}
+        ${decide ? `<button class="btn primary" type="button" data-act="pf-approve">${v.state === "approved" ? "Aggiorna il sito" : "Approva e pubblica"}</button>` : ""}
+      </div>`;
+    markPfCover();
+  }
+  // The cover is the first photo that gets published.
+  function markPfCover() {
+    let found = false;
+    for (const li of $$("#pr-body .pf-grid li")) { const on = !found && ($("[data-pf]", li)?.checked ?? true); $("[data-cover]", li).hidden = !on; found ||= on; }
+  }
+  $("#pr-body").addEventListener("change", markPfCover);
+  async function decidePf(what, btn) {
+    const v = pfOpen, note = $("#pr-note")?.value.trim() || "";
+    const body = { version: v.version, note, photos: $$("[data-pf]:checked").map((x) => x.dataset.pf) };
+    showErr($("#pr-err"), ""); btn.disabled = true;
+    try {
+      await api(`/api/portfolios/${encodeURIComponent(v.personId)}/${what}`, { body });
+      $("#d-portfolio").close(); act.loaded = false;
+      toast({ approve: `${v.name}: approvato e pubblicato`, reject: `${v.name}: rimandato per correzioni`, offline: `${v.name}: tolto dal sito` }[what]);
+      kickSync(0); await loadPortfolio();
+    } catch (e) { btn.disabled = false; showErr($("#pr-err"), pfOnline(e)); }
+  }
+
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest('[data-act^="pf-"]'); if (!t || t.disabled) return;
+    const id = t.dataset.id;
+    switch (t.dataset.act) {
+      case "pf-retry": return loadPortfolio();
+      case "pf-send": return sendPf(t);
+      case "pf-cover": return pfDo(`/photos/${id}/cover`, null, "Copertina cambiata");
+      case "pf-del": return armed(t, "Conferma", () => pfDo(`/photos/${id}/delete`, null, "Foto eliminata"));
+      case "pf-offline": return armed(t, "Tocca di nuovo per confermare", () => pfDo("/offline", null, pf.live ? "Tolto dal sito" : "Invio annullato"));
+      case "pf-open": return openPf(id);
+      case "pf-approve": return decidePf("approve", t);
+      case "pf-reject": return decidePf("reject", t);
+      case "pf-takeoff": return armed(t, "Tocca di nuovo per confermare", () => decidePf("offline", t));
+    }
+  });
+
   // ---------- Routing ----------
-  const TABS = ["calendar", "jobs", "team", "hours", "receipts", "payments", "agency", "settings", "me"];
+  const TABS = ["calendar", "jobs", "team", "hours", "receipts", "payments", "agency", "settings", "me", "portfolio"];
   function route() {
     let h = location.hash.slice(1);
     if (h === "jobs" && !isAdmin()) { cui.view = "list"; h = "calendar"; history.replaceState(null, "", "#calendar"); }
     if ((h === "payments" || h === "agency") && !isAdmin()) h = ""; // staff see their payments on their own page
+    if (h === "portfolio" && !isAdmin() && !hasPortfolio()) h = "";
     // Office lands on the calendar, linked staff on their own page.
     ui.tab = TABS.includes(h) ? h : isAdmin() ? "calendar" : staffMe() ? "me" : "team";
-    $$(".nav a, .gear").forEach((a) => (a.dataset.tab === ui.tab || (a.dataset.tab === "team" && ui.tab === "me") ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
+    $$(".nav a, .gear").forEach((a) => (a.dataset.tab === ui.tab || (a.dataset.tab === "team" && (ui.tab === "me" || ui.tab === "portfolio")) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
     $$("[data-view]").forEach((v) => (v.hidden = v.dataset.view !== ui.tab));
     if (ui.tab === "settings") { act.loaded = false; loadAccounts(); loadReminders().then(loadMail); loadPayReminders(); loadBilling(); }
+    if (ui.tab === "portfolio") { paintPortfolio(); loadPortfolio(); }
     render();
     window.scrollTo(0, 0);
   }
@@ -3658,6 +3921,7 @@ ${docCss()}
     if (prev && prev.id !== user.id) { await idb.wipe(); await loadState(); } // a different person on this device
     // Role or linked person changed: what this login may see is different, so fetch everything again (staff copies carry no billing).
     else if (prev && (prev.role !== user.role || (prev.personId || null) !== (user.personId || null))) await meta.set("rev", 0);
+    if (me?.id !== user.id) resetPortfolio();
     me = user; await meta.set("me", user);
     sync.authLost = false;
     if (usesPortal(user)) return showPortal(user);
@@ -3840,7 +4104,7 @@ ${docCss()}
 
   const DATA_V = 2; // raise it when staff start to receive something new, or to repair copies on devices
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=14"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=15"), { scope: ROOT }).catch(() => {});
     await loadSite();
     // Fetch everything once more when this version needs data that older copies on the device don't have.
     if ((await meta.get("dataV")) !== DATA_V) { await meta.set("rev", 0); await meta.set("dataV", DATA_V); }

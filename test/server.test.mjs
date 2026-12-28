@@ -69,7 +69,7 @@ before(async () => {
   smtp = mailServer();
   smtpPort = await listen(smtp);
   port = await freePort();
-  app = spawn(process.execPath, [SERVER], { stdio: "ignore", env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", DATA_DIR: dir, CLIENT_HOSTS: "localhost", ADMIN_HOSTS: "", ADMIN_PATH: "/admin", SETUP_CODE: "", COOKIE_SECURE: "", SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtpPort), SMTP_USER: "", SMTP_PASS: "", MAIL_FROM: "office@example.test", REMINDER_TZ: "Europe/Rome", REMINDER_TICK_MS: "150" } });
+  app = spawn(process.execPath, [SERVER], { stdio: "ignore", env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", DATA_DIR: dir, CLIENT_HOSTS: "localhost", ADMIN_HOSTS: "", ADMIN_PATH: "/admin", SETUP_CODE: "", COOKIE_SECURE: "", SITE_URL: "https://www.example.test", SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtpPort), SMTP_USER: "", SMTP_PASS: "", MAIL_FROM: "office@example.test", REMINDER_TZ: "Europe/Rome", REMINDER_TICK_MS: "150" } });
   for (let i = 0; ; i++) {
     try { if ((await get("/api/health")).status === 200) break; } catch (e) { if (i > 100) throw e; }
     await new Promise((r) => setTimeout(r, 100));
@@ -288,6 +288,7 @@ const review = async (id, what = "approve", extra = {}) => {
 test("a portfolio reaches the website only once the office approves it, and later edits wait", async () => {
   const bea = await newModel("bea", "Bèa D'Angelo");
   const first = (await get("/api/portfolio", bea)).body;
+  assert.equal(first.privacy, "https://www.example.test/privacy.html", "the privacy policy is offered before the agreement");
   assert.equal(first.state, "draft");
   assert.equal(first.info.name, "Bèa D'Angelo", "starts from the name in the team");
   assert.equal((await pfPost(bea, "", { info: { name: "Bea D'Angelo", city: "Milano", height: "178", shoes: "39,5", hair: "Castani", instagram: "https://www.instagram.com/bea.dangelo/?hl=it", bio: "Riga uno\nRiga due", phone: "+39 333", iban: "X" } })).status, 200);

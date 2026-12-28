@@ -109,7 +109,7 @@ Settings (all optional):
 | `ADMIN_PATH` | – | Put the office under this path of the public site, e.g. `/admin` → `https://lumia.rogatski.com/admin/`. It has its own sign-in, so the same browser can be in both. `ADMIN_HOSTS`, if also set, then just redirect there. |
 | `ADMIN_HOSTS` | – | Office site host name(s), comma-separated. Only admin accounts can sign in there. |
 | `CLIENT_HOSTS` | – | Team site host name(s). Only staff accounts can sign in there. With neither set, any address serves everyone. |
-| `SITE_URL` | – | The agency's website, for the links to published portfolios, e.g. `https://www.example.com/`. |
+| `SITE_URL` | – | The agency's website, for the links to published portfolios and to its privacy policy (`privacy.html`), which models are shown before they agree to publish, e.g. `https://www.example.com/`. |
 | `SETUP_CODE` | – | One-time code required to create the first admin account. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | –, `465` | Mail account for all emails, until one is saved in Impostazioni → Account di posta. 465 = TLS, 587 = STARTTLS. |
 | `MAIL_FROM` | `SMTP_USER` | Sender, e.g. `Lumia <ufficio@example.com>`. |

@@ -153,7 +153,7 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
   const pageOf = (r) => (site && r.live ? `${site}talent.html?m=${encodeURIComponent(r.slug)}` : "");
   const shape = (r, info, photos) => ({ personId: r.person_id, state: r.state, note: r.note, version: r.version, info, photos, live: r.live, url: pageOf(r), sentAt: r.sent_at, liveAt: r.live_at });
 
-  const own = (r) => ({ ...shape(r, r.info, q.photos.all(r.person_id)), consent: !!r.consent_at, max: MAX_PHOTOS, hair: HAIR, eyes: EYES });
+  const own = (r) => ({ ...shape(r, r.info, q.photos.all(r.person_id)), consent: !!r.consent_at, privacy: site && site + "privacy.html", max: MAX_PHOTOS, hair: HAIR, eyes: EYES });
   // The office sees what was sent. While a model is still preparing changes, it sees what is online.
   const forOffice = (r) => ({ name: model(r.person_id)?.name || "", ...(r.state === "draft" ? shape(r, r.live.info, r.live.photos.map((p) => ({ ...p, status: "ok" }))) : shape(r, r.info, q.photos.all(r.person_id))) });
 

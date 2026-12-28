@@ -255,3 +255,173 @@ test("payment reminders reach only the customers they should, once, and never as
   assert.equal(mails.length, n + 2);
   await set({ on: false });
 });
+
+// ---------- Portfolios ----------
+// A whole JPEG as far as its structure goes, with a location and a second picture hidden in it.
+const seg = (mark, body) => { const b = Buffer.from(body, "latin1"), h = Buffer.from([0xff, mark, 0, 0]); h.writeUInt16BE(b.length + 2, 2); return Buffer.concat([h, b]); };
+const jpeg = (tag = "a", w = 600, h = 800) => Buffer.concat([
+  Buffer.from([0xff, 0xd8]), seg(0xe0, "JFIF\0\x01\x01\0\0\x01\0\x01\0\0"), seg(0xe1, "Exif\0\0GPS 45.4642 9.1900"), seg(0xe2, "ICC_PROFILE\0\x01\x01colours"), seg(0xe2, "MPF\0second"), seg(0xfe, "made by a phone"),
+  seg(0xc0, String.fromCharCode(8, h >> 8, h & 255, w >> 8, w & 255, 1, 1, 0x11, 0)), seg(0xda, "\x01\x01\0\0\x3f\0"), Buffer.from(`pixels-${tag}`), Buffer.from([0xff, 0x00, 0xff, 0xd0, 7]), Buffer.from([0xff, 0xd9]), Buffer.from("AFTER THE END")]);
+function raw(p, { method = "GET", body, cookie, type = "image/jpeg" } = {}) {
+  return new Promise((res, rej) => {
+    const r = http.request({ host: "127.0.0.1", port, path: p, method, headers: { host: "localhost", "x-tc": "1", ...(body ? { "content-type": type } : {}), ...(cookie ? { cookie } : {}) } }, (m) => {
+      const parts = []; m.on("data", (d) => parts.push(d));
+      m.on("end", () => { const data = Buffer.concat(parts); let json = null; try { json = JSON.parse(data); } catch { /* a picture */ } res({ status: m.statusCode, headers: m.headers, data, body: json }); });
+    });
+    r.on("error", rej); r.end(body);
+  });
+}
+const pfAdd = (cookie, tag) => raw("/api/portfolio/photos", { method: "POST", cookie, body: jpeg(tag) });
+const pfPost = (cookie, what, body = {}) => call(`/api/portfolio${what}`, { cookie, body });
+const talent = async () => (await get("/api/public/talent")).body.talent;
+const newModel = async (id, name) => {
+  await office(["people", id, { name, role: "model", phone: "+39 333 1112223", iban: "IT60X0542811101000000123456" }]);
+  const { body } = await call("/admin/api/users", { cookie: admin, body: { name, username: id, password: PW, role: "staff" } });
+  await call("/admin/api/users/" + body.id, { cookie: admin, body: { personId: id } });
+  return login("", id);
+};
+const review = async (id, what = "approve", extra = {}) => {
+  const v = (await get(`/admin/api/portfolios/${id}`, admin)).body;
+  return call(`/admin/api/portfolios/${id}/${what}`, { cookie: admin, body: { version: v?.version, photos: v?.photos?.map((p) => p.id), ...extra } });
+};
+
+test("a portfolio reaches the website only once the office approves it, and later edits wait", async () => {
+  const bea = await newModel("bea", "Bèa D'Angelo");
+  const first = (await get("/api/portfolio", bea)).body;
+  assert.equal(first.state, "draft");
+  assert.equal(first.info.name, "Bèa D'Angelo", "starts from the name in the team");
+  assert.equal((await pfPost(bea, "", { info: { name: "Bea D'Angelo", city: "Milano", height: "178", shoes: "39,5", hair: "Castani", instagram: "https://www.instagram.com/bea.dangelo/?hl=it", bio: "Riga uno\nRiga due", phone: "+39 333", iban: "X" } })).status, 200);
+  assert.match((await pfPost(bea, "/send", { consent: true })).body.error, /almeno una foto/);
+  const a = (await pfAdd(bea, "one")).body.photos[0].id, two = (await pfAdd(bea, "two")).body;
+  const b = two.photos[1].id;
+  assert.deepEqual(two.info, { name: "Bea D'Angelo", city: "Milano", height: 178, shoes: 39.5, hair: "Castani", bio: "Riga uno\nRiga due", instagram: "bea.dangelo" }, "only the listed details are kept");
+  assert.match((await pfPost(bea, "/send")).body.error, /18 anni/);
+
+  const hidden = async () => {
+    assert.deepEqual(await talent(), []);
+    assert.equal((await raw(`/api/public/photos/${a}`)).status, 404);
+  };
+  await hidden();
+  assert.equal((await get("/admin/api/portfolios/bea", admin)).status, 404, "the office doesn't see what wasn't sent");
+  assert.equal((await pfPost(bea, "/send", { consent: true })).body.state, "pending");
+  await hidden();
+  assert.equal((await office()).portfolios, 1);
+
+  assert.equal((await review("bea", "approve", { photos: [a] })).status, 200);
+  assert.equal((await office()).portfolios, 0);
+  assert.deepEqual((await push("", bea)).portfolio, { state: "approved", online: true, note: "" });
+  assert.deepEqual(await talent(), [{ slug: "bea-d-angelo", name: "Bea D'Angelo", city: "Milano", cover: { id: a, w: 600, h: 800 } }]);
+  const page = await raw("/api/public/talent/bea-d-angelo");
+  assert.equal(page.headers["access-control-allow-origin"], "*");
+  assert.deepEqual(page.body.photos.map((p) => p.id), [a], "the photo left out stays out");
+  for (const secret of ["333", "IT60", "person", "version"]) assert.ok(!page.data.includes(secret), secret);
+  assert.equal((await raw(`/api/public/photos/${b}`)).status, 404);
+  const pic = await raw(`/api/public/photos/${a}`);
+  assert.equal(pic.headers["content-type"], "image/jpeg");
+  for (const s of ["GPS", "made by", "second", "AFTER"]) assert.ok(!pic.data.includes(s), `${s} must not be published`);
+  for (const s of ["pixels-one", "ICC_PROFILE", "JFIF"]) assert.ok(pic.data.includes(s), s);
+
+  // Editing afterwards changes nothing online until it is approved again.
+  await pfPost(bea, "", { info: { name: "Altro Nome", city: "Roma" } });
+  const c = (await pfAdd(bea, "three")).body.photos[2].id;
+  assert.equal((await pfPost(bea, `/photos/${c}/cover`)).body.photos[0].id, c);
+  assert.equal((await talent())[0].name, "Bea D'Angelo");
+  assert.equal((await raw(`/api/public/photos/${c}`)).status, 404);
+  assert.equal((await get("/admin/api/portfolios/bea", admin)).body.info.name, "Bea D'Angelo", "unsent changes aren't shown to the office");
+  assert.equal((await pfPost(bea, "/send")).body.state, "pending", "agreeing once is enough");
+  assert.match((await review("bea", "reject")).body.error, /cosa va corretto/);
+  await review("bea", "reject", { note: "Serve il nome vero" });
+  const back = (await get("/api/portfolio", bea)).body;
+  assert.deepEqual([back.state, back.note, back.live.info.name], ["rejected", "Serve il nome vero", "Bea D'Angelo"]);
+  await pfPost(bea, "/send"); await review("bea", "approve", { note: "Serve il nome vero" });
+  assert.equal((await get("/api/portfolio", bea)).body.note, "", "an approval leaves no correction behind");
+  assert.deepEqual((await talent()).map((t) => [t.slug, t.name, t.cover.id]), [["bea-d-angelo", "Altro Nome", c]], "the address stays the same");
+
+  // Taking things away needs nobody's approval.
+  await pfPost(bea, `/photos/${c}/delete`);
+  assert.equal((await raw(`/api/public/photos/${c}`)).status, 404);
+  assert.equal((await raw(`/api/portfolio/photos/${c}`, { cookie: bea })).status, 404);
+  assert.equal((await talent())[0].cover.id, a);
+  assert.equal((await pfPost(bea, "/offline")).body.live, null);
+  await hidden();
+  assert.match((await pfPost(bea, "/send")).body.error, /18 anni/, "publishing again asks again");
+  const verbs = (await get("/admin/api/audit?person=bea", admin)).body.entries.map((e) => e.verb).filter((v) => v.startsWith("portfolio"));
+  assert.deepEqual(verbs, ["portfolio.offline", "portfolio.approve", "portfolio.send", "portfolio.reject", "portfolio.send", "portfolio.approve", "portfolio.send"]);
+});
+
+test("nobody can skip the approval or touch someone else's portfolio", async () => {
+  const ada = await newModel("ada", "Ada"), eva = await newModel("eva", "Eva");
+  await pfAdd(ada, "ada");
+  const photo = (await pfAdd(ada, "ada2")).body.photos[1].id;
+  await pfPost(ada, "/send", { consent: true });
+  const v = (await get("/admin/api/portfolios/ada", admin)).body;
+  for (const what of ["", "/ada"]) assert.equal((await get(`/api/portfolios${what}`, ada)).status, 403);
+  assert.equal((await call("/api/portfolios/ada/approve", { cookie: ada, body: { version: v.version, photos: [photo] } })).status, 403);
+  assert.equal((await pfPost(ada, "/approve", { version: v.version })).status, 404);
+  for (const what of ["cover", "delete"]) assert.equal((await pfPost(eva, `/photos/${photo}/${what}`)).status, 404);
+  assert.equal((await raw(`/api/portfolio/photos/${photo}`, { cookie: eva })).status, 404);
+  assert.equal((await raw(`/api/portfolio/photos/${photo}`, { cookie: ada })).status, 200);
+  assert.equal((await raw(`/admin/api/portfolio/photos/${photo}`, { cookie: admin })).status, 200);
+  for (const p of ["/api/portfolio", "/api/portfolios", `/api/portfolio/photos/${photo}`]) assert.equal((await raw(p)).status, 401, p);
+  assert.equal((await raw(`/api/portfolio/photos/${photo}`, { method: "PUT", cookie: ada, body: jpeg("swap") })).status, 405, "a stored photo can't be replaced");
+  assert.equal((await raw(`/api/public/photos/${photo}`, { method: "POST", body: jpeg("swap") })).status, 405);
+  await pfPost(ada, "", { info: { name: "Ada", state: "approved", live: { a: 1 } }, state: "approved", live: {} });
+  assert.deepEqual(await talent(), []);
+
+  // The office looked at an older version: that approval doesn't count.
+  await pfPost(ada, "", { info: { name: "Ada cambiata" } });
+  assert.equal((await call("/admin/api/portfolios/ada/approve", { cookie: admin, body: { version: v.version, photos: [photo] } })).status, 409);
+  assert.equal((await call("/admin/api/portfolios/ada/approve", { cookie: admin, body: { photos: [photo] } })).status, 409);
+  assert.equal((await review("ada", "approve", { photos: [] })).status, 400);
+  assert.equal((await review("ada", "approve", { photos: ["../../ledger", photo.replace(/.$/, "0"), 5] })).status, 400);
+  assert.deepEqual(await talent(), []);
+
+  const teo = (await call("/admin/api/users", { cookie: admin, body: { name: "Tea", username: "tea", password: PW, role: "staff" } })).body.id;
+  const tea = await login("", "tea");
+  assert.equal((await get("/api/portfolio", tea)).status, 409, "a login that isn't linked has no portfolio");
+  await office(["people", "tecnico", { name: "Tea", role: "technician" }]);
+  await call("/admin/api/users/" + teo, { cookie: admin, body: { personId: "tecnico" } });
+  assert.equal((await get("/api/portfolio", tea)).status, 409, "nor do technicians");
+  const waiting = await call("/api/signup", { body: { name: "Nuova", username: "nuova", password: PW } });
+  assert.equal((await get("/api/portfolio", waiting.cookie)).status, 403, "nor people the office hasn't let in yet");
+});
+
+test("portfolio details and photos are checked, and go when the person is removed", async () => {
+  const ivy = await newModel("ivy", "Ivy");
+  for (const info of [{ height: 20 }, { height: "alta" }, { waist: 60.3 }, { hair: "<b>" }, { eyes: "Rossi" }, { name: "x".repeat(61) }, { bio: "x".repeat(601) }, { instagram: "a b" }, { instagram: "javascript:alert(1)" }, { name: { a: 1 } }, { city: ["x"] }]) {
+    assert.equal((await pfPost(ivy, "", { info: { name: "Ivy", ...info } })).status, 400, JSON.stringify(info).slice(0, 60));
+  }
+  const whole = jpeg("x");
+  for (const bad of [Buffer.from("<svg onload=alert(1)>"), Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), whole.subarray(0, 60), whole.subarray(0, whole.length - 20), Buffer.from([0xff, 0xd8, 0xff, 0xd9]), Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff])]) {
+    assert.equal((await raw("/api/portfolio/photos", { method: "POST", cookie: ivy, body: bad })).status, 415);
+  }
+  const up = await Promise.all(Array.from({ length: 33 }, (_, i) => pfAdd(ivy, "n" + i)));
+  assert.deepEqual([up.filter((r) => r.status === 200).length, up.filter((r) => r.status === 409).length], [30, 3], "30 photos at most, also when sent together");
+  const db = new DatabaseSync(path.join(dir, "ledger.db"), { readOnly: true });
+  const ids = (sql) => db.prepare(sql).all().map((r) => `${r.id}.jpg`).sort();
+  const stored = async (why) => { await wait(200); assert.deepEqual(fs.readdirSync(path.join(dir, "portfolio")).sort(), ids("SELECT id FROM portfolio_photos"), why); };
+  await stored("refused photos leave no file behind");
+  await pfPost(ivy, "/send", { consent: true }); await review("ivy");
+  assert.equal((await get("/api/public/talent/ivy")).body.photos.length, 30);
+  const pid = (await talent()).find((t) => t.slug === "ivy").cover.id;
+  await office(["people", "ivy2", { name: "Ivy", role: "model" }]);
+  await office(["people", "ivy", { name: "Ivy", role: "model", deleted: true }]);
+  assert.equal((await get("/api/public/talent/ivy")).status, 404);
+  assert.equal((await raw(`/api/public/photos/${pid}`)).status, 404);
+  await stored("the photos are deleted too");
+  assert.deepEqual(ids("SELECT id FROM portfolio_photos WHERE person_id = 'ivy'"), []);
+  db.close();
+});
+
+test("two models with the same name get two addresses, and the office can take one offline", async () => {
+  for (const id of ["gaia1", "gaia2"]) {
+    const g = await newModel(id, "Gaia Rossi");
+    await pfAdd(g, id); await pfPost(g, "/send", { consent: true }); await review(id);
+  }
+  assert.deepEqual((await talent()).map((t) => t.slug).sort(), ["gaia-rossi", "gaia-rossi-2"]);
+  await call("/admin/api/portfolios/gaia1/offline", { cookie: admin, body: { note: "In pausa" } });
+  assert.deepEqual((await talent()).map((t) => t.slug), ["gaia-rossi-2"]);
+  assert.deepEqual((await push("", await login("", "gaia1"))).portfolio, { state: "rejected", online: false, note: "In pausa" });
+  await review("gaia1");
+  assert.equal((await talent()).length, 2, "and put it back");
+});

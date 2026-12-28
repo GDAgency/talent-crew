@@ -24,6 +24,7 @@ services:
       ADMIN_HOSTS: adminlumia.rogatski.com
       CLIENT_HOSTS: lumia.rogatski.com,portal.gdagency.it
       ADMIN_PATH: /admin
+      SITE_URL: https://gorrgodslayer.github.io/gd-agency/ # the agency's website, for links to published portfolios
       COOKIE_SECURE: "1"
     volumes:
       - ${LUMIA_HOME:-/data/lumia}/data:/data

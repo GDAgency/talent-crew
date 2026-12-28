@@ -1256,3 +1256,20 @@ i.k-cli { background: var(--ag-in); } i.k-out { background: var(--ag-out); } i.k
 .mail-prev { width: 100%; height: 420px; border: 1px solid var(--line); border-radius: var(--r-md); background: #f6f6f4; margin-top: 10px; }
 #d-invoice .lbl, #d-cmail .lbl { display: block; margin: 12px 0 6px; font-weight: 600; font-size: var(--t-sm); }
 .linkish { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+
+/* Portfolio */
+.pf-box { margin-bottom: 18px; }
+.pf-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.pf-note { margin: 0; padding: 10px 14px; border-radius: var(--r-md); background: var(--risk-wash); color: var(--risk); white-space: pre-line; overflow-wrap: anywhere; }
+.pf-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: 18px 14px; }
+.pf-grid li { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pf-grid a { display: block; aspect-ratio: 3 / 4; background: var(--sunken); border-radius: var(--r-md); overflow: hidden; }
+.pf-grid img { width: 100%; height: 100%; object-fit: contain; display: block; } /* the whole photo, as it will be published */
+.pf-grid .pf-none { grid-column: 1 / -1; color: var(--muted); }
+.pf-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.pf-row > img, .pf-blank { width: 54px; height: 72px; object-fit: cover; border-radius: var(--r-sm); background: var(--sunken); display: block; }
+.pf-facts dd { white-space: pre-line; }
+.pf-facts .pf-new { font-weight: 600; }
+.pf-facts .sub { display: block; font-weight: 400; font-size: var(--t-sm); color: var(--owed); }
+@media (max-width: 480px) { .pf-grid, .pf-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.pf-line a, .pf-row .q-sub a { color: var(--accent); }

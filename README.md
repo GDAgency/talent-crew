@@ -35,6 +35,14 @@ docker compose up -d --build
 - **Customers' invoices and payment emails**: each customer in Agenzia has *Dati di fatturazione* (ragione sociale, P.IVA/C.F., address, SDI/PEC, email, contact; office only, never sent to staff), *Chiedi fattura* (emails the accountant set in Impostazioni → Fatture e pagamenti dei clienti the customer's data and the chosen jobs, and can mark them Fatturato) and *Email al cliente* (what is still to pay and to whom, the agency's bank details or, for jobs where "I modelli li paga: il cliente", each model's fee and details, plus the payments already received). Both have a preview; sending needs the mail account.
 - The office marks a customer's payment with "Ha pagato" (on the job, in Lavori or in Agenzia): date, how (bank transfer, cash…) and a note. A client who pays several finished jobs at once gets "Ha pagato tutto" on their card in Agenzia. How a client paid is never sent to staff.
 
+## Portfolios on the agency's website
+
+- A model whose login is linked opens **La mia pagina → Portfolio**, uploads up to 30 photos, fills in the details to show (name, city, measurements, hair, eyes, languages, Instagram, a short text), agrees to the publication and sends it to the office. Phone, payment details and everything else in Lumia are never part of it.
+- An administrator finds it under **Persone → Portfolio** (a number on Persone says how many are waiting), picks the photos to publish, and approves it or sends it back with a note. The website shows only what was approved. Later edits wait for a new approval while the approved version stays online.
+- Deleting a photo or "Togli dal sito" takes effect at once, without approval. Pages already open keep a photo for up to an hour. Removing the person from Persone deletes the portfolio and its photos.
+- Photos are shrunk on the phone to 1800 px, and the server removes what phones hide in them (place, device). They are kept in `data/portfolio/`.
+- The website reads `/api/public/talent` (the list), `/api/public/talent/<name>` (one portfolio) and `/api/public/photos/<id>`, without signing in and from any address. Set `SITE_URL` to get "Vedi sul sito" links inside Lumia.
+
 ## Android and iPhone apps
 
 `mobile/app` is a small Capacitor app for both phones. It has no address built in for good: every time it opens it asks the last server it knew (`/api/app-config`) where Lumia lives now, then opens that site. To move the apps to a new server, an admin writes the new address in **Impostazioni → App per telefono** on the old server before switching it off. If no server answers, the app asks for the address; inside the app, Impostazioni also has **Cambia server**. Addresses must be https.
@@ -56,6 +64,8 @@ docker compose up -d --build
 | Book jobs, what each model is paid for the job, client fees and rates, invoice status, margins | | ✓ |
 | View and download statements (CSV, printable HTML) | ✓ | ✓ |
 | Create logins, reset passwords | | ✓ |
+| Prepare their own portfolio, take it offline | models | |
+| Approve portfolios for the website | | ✓ |
 
 The server checks these rules itself, so a staff account can't change rates or payments, even from an old or modified copy of the app.
 
@@ -87,7 +97,7 @@ npm start
 
 Open http://localhost:3000. The first visit asks you to create the admin account. Then go to **Settings → Team logins** to create a login for each person.
 
-All data lives in the `data/` folder: `ledger.db` holds the records, `photos/` holds the receipt images, and `mail.key` unlocks the mail password saved in Impostazioni. **To back up, copy that folder.** Without `mail.key` everything else still works, but the mail password has to be typed again.
+All data lives in the `data/` folder: `ledger.db` holds the records, `photos/` holds the receipt images, `portfolio/` the portfolio photos, and `mail.key` unlocks the mail password saved in Impostazioni. **To back up, copy that folder.** Without `mail.key` everything else still works, but the mail password has to be typed again.
 
 Settings (all optional):
 
@@ -99,6 +109,7 @@ Settings (all optional):
 | `ADMIN_PATH` | – | Put the office under this path of the public site, e.g. `/admin` → `https://lumia.rogatski.com/admin/`. It has its own sign-in, so the same browser can be in both. `ADMIN_HOSTS`, if also set, then just redirect there. |
 | `ADMIN_HOSTS` | – | Office site host name(s), comma-separated. Only admin accounts can sign in there. |
 | `CLIENT_HOSTS` | – | Team site host name(s). Only staff accounts can sign in there. With neither set, any address serves everyone. |
+| `SITE_URL` | – | The agency's website, for the links to published portfolios, e.g. `https://www.example.com/`. |
 | `SETUP_CODE` | – | One-time code required to create the first admin account. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | –, `465` | Mail account for all emails, until one is saved in Impostazioni → Account di posta. 465 = TLS, 587 = STARTTLS. |
 | `MAIL_FROM` | `SMTP_USER` | Sender, e.g. `Lumia <ufficio@example.com>`. |
@@ -124,7 +135,7 @@ docker compose -f deploy/docker-compose.yml down            # stop
 ```
 
 Both containers restart by themselves after a reboot. The files that aren't in this repo live in `LUMIA_HOME` (on the server `/home/pc-lumia/lumia-home`, set in `deploy/.env`):
-- `data/`: the database, receipt photos, daily backups and the key to the saved mail password (`mail.key`, keep it private). **Copy this folder off the machine regularly.**
+- `data/`: the database, receipt photos, portfolio photos, daily backups and the key to the saved mail password (`mail.key`, keep it private). **Copy this folder off the machine regularly.**
 - `lumia.env`: `SETUP_CODE`, needed once to create the first admin on the office site.
 - `tunnel/`: the tunnel's settings and secret credentials.
 
@@ -161,6 +172,7 @@ ledger.youragency.com {
 
 ```
 server/server.js   API, accounts, sync rules, photo storage (no dependencies)
+server/portfolio.js  portfolios: drafts, approval, what the website can read
 public/            the app: index.html, app.js, styles.css, sw.js (offline), icons, fonts
 Dockerfile         container for hosting
 data/              created on first run: the database and photos (back this up)

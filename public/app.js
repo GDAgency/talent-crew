@@ -2425,6 +2425,7 @@ ${docCss()}
       "account.disable": `ha disattivato l'accesso di ${T}`,
       "account.enable": `ha riattivato l'accesso di ${T}`,
       "account.password": `ha reimpostato la password di ${T}`,
+      "demo.remove": `ha rimosso i dati di prova (${i.n} voci)`,
     }[e.verb] || esc(e.verb);
     return `<b>${esc(e.actor || "Qualcuno")}</b> ${t}`;
   }

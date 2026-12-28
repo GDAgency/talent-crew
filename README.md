@@ -134,6 +134,13 @@ docker compose -f deploy/docker-compose.yml logs -f         # watch logs
 docker compose -f deploy/docker-compose.yml down            # stop
 ```
 
+`tools/live-data.mjs` looks after the data. `rehearse` starts the new version on a copy of a backup, `compare` checks that nothing from the backup is missing, and `demo` lists the invented records that `tools/seed-*.mjs` put in (their id starts with `demo-`). It removes them only with `--remove`, and keeps any that something real uses:
+
+```bash
+docker compose -f deploy/docker-compose.yml exec app node tools/live-data.mjs demo /data            # only looks
+docker compose -f deploy/docker-compose.yml exec app node tools/live-data.mjs demo /data --remove   # makes a backup, then removes
+```
+
 Both containers restart by themselves after a reboot. The files that aren't in this repo live in `LUMIA_HOME` (on the server `/home/pc-lumia/lumia-home`, set in `deploy/.env`):
 - `data/`: the database, receipt photos, portfolio photos, daily backups and the key to the saved mail password (`mail.key`, keep it private). **Copy this folder off the machine regularly.**
 - `lumia.env`: `SETUP_CODE`, needed once to create the first admin on the office site.

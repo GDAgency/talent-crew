@@ -163,10 +163,13 @@
     dirty = false;
   }
   async function load() {
-    try { all = await api("GET", ""); paint(); }
+    try { all = await api("GET", ""); document.body.classList.remove("out"); paint(); }
     catch (e) {
       const out = e.status === 401 || e.status === 403;
-      main.innerHTML = head("Sito", "") + `<div class="empty"><h3>${out ? "Serve un account dell'ufficio" : "Il sito non si carica"}</h3><p>${out ? "Accedi a Lumia come amministratore, poi riapri questa pagina." : esc(e.message)}</p><a class="btn primary" href="${out ? "./" : "web.html"}">${out ? "Accedi" : "Riprova"}</a></div>`;
+      document.body.classList.toggle("out", out);
+      main.innerHTML = out
+        ? `<div class="web"><form class="panel signin" data-save="signin"><h1>Gestione del sito</h1><p>Entra con il tuo account amministratore, lo stesso di Lumia.</p>${field("Nome utente", "username", "", `autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" required`)}${field("Password", "password", "", `type="password" autocomplete="current-password" maxlength="200" required`)}${foot("Entra")}</form></div>`
+        : head("Sito", "") + `<div class="empty"><h3>Il sito non si carica</h3><p>${esc(e.message)}</p><a class="btn primary" href="web.html">Riprova</a></div>`;
     }
   }
   const act = async (job, done) => { try { await job(); if (done) toast(done); } catch (e) { toast(e.message); } await load(); };
@@ -184,6 +187,7 @@
     const line = (el) => Object.fromEntries($$("[data-k]", el).map((x) => [x.dataset.k, x.value.trim()]));
     err.textContent = ""; btn.disabled = true;
     try {
+      if (kind === "signin") { await api("POST", "api/login", f, null, ROOT); return await load(); }
       if (kind === "prices") {
         const items = $$(".line", form).map((el) => { const l = line(el), price = cents(l.price); if (Number.isNaN(price)) throw new Error(`Controlla il prezzo di “${l.name}”.`); return { ...l, price, id: Number(el.dataset.id) || null }; });
         await api("PUT", "/prices", { items, note: f.note, vat: Number(f.vat.replace(",", ".")) });
@@ -217,6 +221,12 @@
     }, "File caricato.");
   });
 
+  $("#leave").addEventListener("click", async () => {
+    if (dirty && !confirm("Le modifiche non sono salvate. Vuoi uscire lo stesso?")) return;
+    dirty = false;
+    try { await api("POST", "api/logout", {}, null, ROOT); } catch (e) { return toast(e.message); }
+    all = null; await load();
+  });
   main.addEventListener("click", (e) => {
     const t = e.target.closest("button, a"); if (!t) return;
     const d = t.dataset;

@@ -1,5 +1,8 @@
 /* The website section. Colours, buttons, panels and the menu come from styles.css */
 .web { display: grid; gap: 16px; }
+.out .nav, .out #leave { display: none; }
+.signin { width: 100%; max-width: 420px; }
+.signin :is(h1, p) { margin: 0; }
 .web .panel { scroll-margin-top: 80px; }
 .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .top h2 { margin-right: auto; overflow-wrap: anywhere; }

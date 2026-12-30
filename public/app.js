@@ -4218,7 +4218,7 @@ ${docCss()}
 
   const DATA_V = 2; // raise it when staff start to receive something new, or to repair copies on devices
   async function boot() {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=16"), { scope: ROOT }).catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register(at("/sw.js?v=17"), { scope: ROOT }).catch(() => {});
     await loadSite();
     // Fetch everything once more when this version needs data that older copies on the device don't have.
     if ((await meta.get("dataV")) !== DATA_V) { await meta.set("rev", 0); await meta.set("dataV", DATA_V); }

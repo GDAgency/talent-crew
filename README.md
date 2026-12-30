@@ -53,7 +53,7 @@ Someone who applied on the website can upload both while they wait. The office c
 
 ## The rest of the agency's website
 
-**Sito** in the office's menu (`/web.html`, admins only) runs everything on the website that isn't a portfolio:
+**Sito** in the office's menu (`/web.html`, admins only, with its own sign-in; the website links to it as "Area ufficio") runs everything on the website that isn't a portfolio:
 
 - **Richieste**: messages from the contact form, and price requests with the sheet the customer received. The server works out every total from the saved price list, never from what the browser sends.
 - **Candidature**: people who apply from the website. "Accetta" lets them sign in with the password they chose and starts their portfolio from what they wrote. "Rifiuta e cancella" deletes everything they sent.

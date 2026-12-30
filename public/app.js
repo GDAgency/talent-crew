@@ -8,6 +8,7 @@
   // Where this copy of the app is served: "/" for the public site, "/admin/" for the office.
   // Every server address below is relative to it.
   const ROOT = new URL(".", document.currentScript.src).pathname;
+  let webNow = 0; // requests and applications from the website nobody has looked at yet
   const at = (p) => ROOT + String(p).replace(/^\//, "");
 
   // ---------- Small helpers ----------
@@ -257,6 +258,7 @@
           me = res.me; await meta.set("me", me); paintMe();
         }
         heardPortfolio(res);
+        webNow = Number(res.web) || 0;
         if (res.denied) toast(res.denied === 1 ? "Una modifica non è consentita al tuo account ed è stata annullata." : `${res.denied} modifiche non sono consentite al tuo account e sono state annullate.`);
         if (res.more || after.length > sent.length) syncAgain = true;
         await loadState();
@@ -496,6 +498,7 @@
     const navHrs = $("#nav-hrs"); navHrs.textContent = waiting; navHrs.hidden = !waiting; navHrs.title = `${waiting} in attesa di approvazione`;
     const toCheck = isAdmin() ? Number(pfNow) || 0 : 0;
     const navPf = $("#nav-pf"); navPf.textContent = toCheck; navPf.hidden = !toCheck; navPf.title = `${toCheck} portfolio da controllare`;
+    for (const b of $$(".web-link .count")) { b.textContent = webNow; b.hidden = !webNow; b.title = `${webNow} novità dal sito`; }
     $$(".admin").forEach((el) => (el.hidden = !isAdmin()));
     $$(".staff-only").forEach((el) => (el.hidden = isAdmin()));
     paintNav();
@@ -1328,6 +1331,7 @@
         <button class="btn sm" type="button" data-act="add-shift" data-id="${id}">${ICON.clock}Registra ore</button>
         <button class="btn sm" type="button" data-act="add-receipt" data-id="${id}">${ICON.cam}Aggiungi ricevuta</button>
         <button class="btn sm" type="button" data-act="statement" data-id="${id}">${ICON.doc}Estratto conto</button>
+        ${isAdmin() ? `<button class="btn sm" type="button" data-act="pa-open" data-id="${id}">${ICON.person}Contratto e dati</button>` : ""}
         ${isAdmin() ? `<button class="btn sm primary" type="button" data-act="add-payment" data-id="${id}" ${b.owed > 0.004 ? "" : "disabled"}>${ICON.card}Registra pagamento</button>` : ""}
       </div>
       ${fees.length ? `<h4 class="eyebrow">Compensi per lavoro</h4>
@@ -2205,6 +2209,10 @@ ${docCss()}
         <p class="paycoords">${hasCoords(p) ? coordsHtml(p) : `<span class="muted">Indica dove ricevere i pagamenti: IBAN, PayPal, oppure a chi pagare al posto tuo.</span>`}</p>
       </section>
       ${portfolioPanel()}
+      <section class="panel me-coords">
+        <div class="me-list-head"><h2>Contratto e dati personali</h2><button class="btn sm" type="button" data-act="pa-open" data-id="${p.id}">Apri</button></div>
+        <p>Il contratto firmato, il documento d'identità e i dati che servono all'ufficio. Li vedete solo tu e l'ufficio.</p>
+      </section>
       <div class="me-cols">
         <section class="panel me-list">
           <div class="me-list-head"><h2>Ore recenti</h2><button class="btn quiet sm" type="button" data-act="my-hours" data-id="${p.id}">Tutte le mie ore</button></div>
@@ -2361,7 +2369,7 @@ ${docCss()}
   }
   function actText(e) {
     // "Sara ha registrato 8,5 h per sé" rather than repeating her name.
-    const own = /^(shift|receipt|portfolio)\.|^person\.checkin$/.test(e.verb);
+    const own = /^(shift|receipt|portfolio|paper)\.|^person\.checkin$/.test(e.verb);
     const self = own && !!e.personId && accounts?.find((a) => a.id === e.userId)?.personId === e.personId;
     const i = e.info || {}, X = actPerson(e), P = self ? "sé" : X, Di = self ? "" : ` di ${X}`, T = `<b>${esc(i.target || "qualcuno")}</b>`;
     const H = `<span class="mono">${hrs(i.hours)}</span>`, M = `<span class="mono">${money(i.amount)}</span>`;
@@ -2389,6 +2397,9 @@ ${docCss()}
       "portfolio.send": self ? "ha inviato il proprio portfolio all'ufficio" : `ha inviato il portfolio di ${X}`,
       "portfolio.approve": `ha approvato il portfolio di ${X} per il sito (${i.photos} foto)`,
       "portfolio.reject": `ha rimandato il portfolio di ${X}${i.note ? ` <span class="muted">“${esc(i.note)}”</span>` : ""}`,
+      "paper.add": `ha caricato ${i.what === "id" ? "un documento d'identità" : "il contratto"} di ${i.target ? T : X}`,
+      "paper.delete": `ha eliminato ${i.what === "id" ? "un documento d'identità" : "il contratto"} di ${i.target ? T : X}`,
+      "paper.info": self ? "ha aggiornato i propri dati personali" : `ha aggiornato i dati personali di ${X}`,
       "portfolio.offline": self ? "ha tolto il proprio portfolio dal sito" : `ha tolto dal sito il portfolio di ${X}`,
       "settings.edit": `ha impostato la valuta su ${esc(i.currency || "")}`,
       "job.clientpaid": `ha segnato che il cliente ha pagato ${esc(i.title || "un lavoro")}`,
@@ -3653,7 +3664,8 @@ ${docCss()}
   let pfNow = null;       // how things stand, from the last sync: { state, online, note } or a number to check
   const hasPortfolio = () => staffMe() && myPerson().role !== "technician";
   const pfPhoto = (id) => at("/api/portfolio/photos/" + id);
-  const PF_FIELDS = [["name", "Nome sul sito"], ["city", "Città"], ["height", "Altezza", "cm"], ["bust", "Petto", "cm"], ["waist", "Vita", "cm"], ["hips", "Fianchi", "cm"], ["size", "Taglia"], ["shoes", "Scarpe"], ["hair", "Capelli"], ["eyes", "Occhi"], ["languages", "Lingue"], ["instagram", "Instagram"], ["bio", "Presentazione"]];
+  const pfClip = (id, label) => `<video src="${at("/api/portfolio/videos/" + id)}#t=0.1" controls playsinline preload="metadata" aria-label="${label}"></video>`;
+  const PF_FIELDS = [["name", "Nome sul sito"], ["role", "Categoria"], ["city", "Città"], ["height", "Altezza", "cm"], ["bust", "Petto", "cm"], ["waist", "Vita", "cm"], ["hips", "Fianchi", "cm"], ["size", "Taglia"], ["shoes", "Scarpe"], ["hair", "Capelli"], ["eyes", "Occhi"], ["languages", "Lingue"], ["skills", "Cosa sa fare"], ["instagram", "Instagram"], ["bio", "Presentazione"]];
   const pfValue = (v, unit) => (v === undefined || v === "" ? "" : esc(typeof v === "number" ? v.toLocaleString(locale) : v) + (unit ? ` ${unit}` : ""));
   const pfOnline = (e) => (e.status ? e.msg : "Serve internet per il portfolio. Riprova quando sei online.");
 
@@ -3718,16 +3730,24 @@ ${docCss()}
           <div class="err" id="pf-photo-err" role="alert" hidden></div>
           <ul class="pf-grid" id="pf-photos"></ul>
         </section>
+        <section class="panel pf-box">
+          <div class="me-list-head"><h2>Video <span class="muted mono" id="pf-vn"></span></h2><button class="btn" type="button" id="pf-vadd">${ICON.plus}Aggiungi video</button></div>
+          <p>MP4 o MOV fino a 200 MB, per esempio una sfilata o una breve presentazione. Il luogo della ripresa viene tolto.</p>
+          <input type="file" id="pf-vfile" accept="video/mp4,video/quicktime,.mp4,.mov" hidden>
+          <div class="err" id="pf-video-err" role="alert" hidden></div>
+          <ul class="pf-grid wide" id="pf-videos"></ul>
+        </section>
         <form class="panel pf-box" id="pf-form" novalidate>
           <h2>I tuoi dati</h2>
           <p>Tutto quello che scrivi qui è pubblico una volta approvato. Lascia vuoto ciò che non vuoi mostrare. Telefono e coordinate di pagamento non vengono mai pubblicati.</p>
           <div class="pf-fields">
-            ${text("name", "Nome sul sito", 60, "Anna Rossi", "required")}${text("city", "Città", 60, "Milano")}
+            ${text("name", "Nome sul sito", 60, "Anna Rossi", "required")}${pick("role", "Categoria", pf.roles)}${text("city", "Città", 60, "Milano")}
             ${num("height", "Altezza", "cm", "176")}${num("bust", "Petto", "cm", "84")}${num("waist", "Vita", "cm", "61")}${num("hips", "Fianchi", "cm", "89")}
             ${text("size", "Taglia", 12, "38")}${num("shoes", "Scarpe", "", "39")}
             ${pick("hair", "Capelli", pf.hair)}${pick("eyes", "Occhi", pf.eyes)}
             ${text("languages", "Lingue", 120, "Italiano, inglese")}${text("instagram", "Instagram", 80, "anna.rossi", 'autocapitalize="none" spellcheck="false"')}
           </div>
+          ${text("skills", "Cosa sai fare", 300, "Danza classica, canto, inglese da presentatrice")}
           <div class="field"><label for="pf-i-bio">Presentazione</label><textarea id="pf-i-bio" data-k="bio" rows="4" maxlength="600" placeholder="Esperienze, sfilate, campagne…"></textarea></div>
           <div class="err" id="pf-err" role="alert" hidden></div>
           <div class="sheet-foot"><button class="btn primary" type="submit">Salva i dati</button></div>
@@ -3737,6 +3757,8 @@ ${docCss()}
       $("#pf-form").addEventListener("submit", (e) => { e.preventDefault(); attempt(e.currentTarget, $("#pf-err"), async () => { await savePfInfo(); toast("Dati salvati"); }); });
       $("#pf-add").addEventListener("click", () => $("#pf-file").click());
       $("#pf-file").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; addPfPhotos(files); });
+      $("#pf-vadd").addEventListener("click", () => $("#pf-vfile").click());
+      $("#pf-vfile").addEventListener("change", (e) => { const [file] = e.target.files; e.target.value = ""; if (file) addPfVideo(file); });
     }
     if (!pfDirty) for (const inp of $$("[data-k]", el)) inp.value = pf.info[inp.dataset.k] ?? "";
     paintPfStatus(); paintPfPhotos();
@@ -3747,7 +3769,7 @@ ${docCss()}
       <div class="pf-line">${pfPill(pf.state, !!pf.live)}${pf.live && pf.url ? `<a href="${esc(pf.url)}" target="_blank" rel="noopener">Vedi sul sito</a>` : ""}</div>
       <p>${pfText(pf.state, !!pf.live, pf.note)}</p>
       ${pf.note && !waiting ? `<blockquote class="pf-note">${esc(pf.note)}</blockquote>` : ""}
-      ${can && !pf.consent ? `<label class="check"><input type="checkbox" id="pf-ok" ${agreed ? "checked" : ""}><span>Ho almeno 18 anni e accetto che le foto e i dati che carico qui siano pubblicati sul sito dell'agenzia dopo l'approvazione dell'ufficio. Posso toglierli quando voglio.${pf.privacy ? ` <a href="${esc(pf.privacy)}" target="_blank" rel="noopener">Leggi l'informativa privacy</a>` : ""}</span></label>` : ""}
+      ${can && !pf.consent ? `<label class="check"><input type="checkbox" id="pf-ok" ${agreed ? "checked" : ""}><span>Ho almeno 18 anni e accetto che le foto, i video e i dati che carico qui siano pubblicati sul sito dell'agenzia dopo l'approvazione dell'ufficio. Posso toglierli quando voglio.${pf.privacy ? ` <a href="${esc(pf.privacy)}" target="_blank" rel="noopener">Leggi l'informativa privacy</a>` : ""}</span></label>` : ""}
       <div class="err" id="pf-send-err" role="alert" hidden></div>
       ${can || pf.live || waiting ? `<div class="sheet-foot">
         ${pf.live || waiting ? `<button class="btn danger left" type="button" data-act="pf-offline">${pf.live ? "Togli dal sito" : "Annulla l'invio"}</button>` : ""}
@@ -3763,6 +3785,37 @@ ${docCss()}
         <div class="pf-line">${p.id === cover ? `<span class="pill inv">Copertina</span>` : ""}${tag(p)}</div>
         <div class="pf-line">${p.id !== cover && p.status !== "no" ? `<button class="btn sm" type="button" data-act="pf-cover" data-id="${p.id}" aria-label="Usa la foto ${i + 1} come copertina">Copertina</button>` : ""}<button class="btn sm danger" type="button" data-act="pf-del" data-id="${p.id}" aria-label="Elimina la foto ${i + 1}">Elimina</button></div>
       </li>`).join("") || `<li class="pf-none">Ancora nessuna foto.</li>`;
+    paintPfVideos();
+  }
+  let pfFilm = ""; // how much of a video has gone
+  function paintPfVideos() {
+    const live = new Set(pf.live?.videos?.map((v) => v.id)), add = $("#pf-vadd"), list = $("#pf-videos"), shown = $$("[data-act=pf-vdel]", list).map((b) => b.dataset.id).join();
+    $("#pf-vn").textContent = pf.videos.length ? `${pf.videos.length}/${pf.maxVideos}` : "";
+    add.disabled = !!pfBusy || pf.videos.length >= pf.maxVideos; add.lastChild.textContent = pfFilm || "Aggiungi video";
+    const tag = (v) => v.status === "no" ? `<span class="pill over">Escluso dall'ufficio</span>` : live.has(v.id) ? `<span class="pill paid">Sul sito</span>` : `<span class="pill wait">${pf.state === "pending" ? "In attesa" : "Da inviare"}</span>`;
+    if (shown && shown === pf.videos.map((v) => v.id).join()) return pf.videos.forEach((v, i) => ($$(".pill", list)[i].outerHTML = tag(v))); // the same ones: whatever is playing goes on
+    list.innerHTML = pf.videos.map((v, i) => `<li>${pfClip(v.id, `Video ${i + 1}`)}<div class="pf-line">${tag(v)}<button class="btn sm danger" type="button" data-act="pf-vdel" data-id="${v.id}" aria-label="Elimina il video ${i + 1}">Elimina</button></div></li>`).join("");
+  }
+  // In pieces of 16 MB: Cloudflare refuses requests over 100, and a lost connection only costs the last one.
+  async function addPfVideo(file) {
+    if (pfBusy) return;
+    const err = $("#pf-video-err"), size = 16 * 1024 * 1024, up = uid();
+    showErr(err, file.size > 200 * 1024 * 1024 ? "Il video supera i 200 MB. Accorcialo e riprova." : "");
+    if (file.size > 200 * 1024 * 1024) return;
+    pfBusy = "Carico…";
+    try {
+      for (let from = 0, tries = 0; from < file.size;) {
+        pfFilm = `Carico… ${Math.round((from / file.size) * 100)}%`; paintPfPhotos(); paintPfStatus();
+        try {
+          const r = await api(`/api/portfolio/videos?up=${up}&from=${from}&total=${file.size}`, { blob: file.slice(from, from + size, "video/mp4") });
+          from += size; tries = 0;
+          if (!r.more) { pf = r; tellPf(); }
+        } catch (e) { if (e.status || ++tries > 3) throw e; await new Promise((ok) => setTimeout(ok, 1500 * tries)); }
+        if (!me || !pf || !$("#pf-form")) { pfBusy = pfFilm = ""; return; }
+      }
+      toast("Video aggiunto");
+    } catch (e) { showErr(err, pfOnline(e)); }
+    pfBusy = pfFilm = ""; paintPfPhotos(); paintPfStatus();
   }
   async function savePfInfo() {
     const info = {};
@@ -3829,7 +3882,7 @@ ${docCss()}
         <ul class="q-list">${pfList.map((p) => `<li class="q-row pf-row">
           ${p.cover ? `<img src="${pfPhoto(p.cover)}" alt="" loading="lazy">` : `<span class="pf-blank"></span>`}
           <div class="q-main"><div class="q-top"><b>${esc(p.name)}</b>${p.state === "pending" ? `<span class="pill owed">Da controllare</span>` : p.state === "rejected" ? `<span class="pill wait">In correzione</span>` : ""}${p.online ? `<span class="pill paid">Sul sito</span>` : ""}</div>
-            <div class="q-sub">${p.photos} foto${p.sentAt ? ` · ${p.state === "pending" ? "inviato" : "ultimo invio"} ${ago(p.sentAt)}` : ""}${p.online && p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">Vedi sul sito</a>` : ""}</div></div>
+            <div class="q-sub">${p.photos} foto${p.videos ? ` · ${p.videos} video` : ""}${p.sentAt ? ` · ${p.state === "pending" ? "inviato" : "ultimo invio"} ${ago(p.sentAt)}` : ""}${p.online && p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">Vedi sul sito</a>` : ""}</div></div>
           <div class="q-acts"><button class="btn sm ${p.state === "pending" ? "primary" : ""}" type="button" data-act="pf-open" data-id="${esc(p.personId)}">${p.state === "pending" ? "Controlla" : "Apri"}</button></div>
         </li>`).join("")}</ul></section>` : empty("Ancora nessun portfolio", "Ogni modello o modella lo prepara da La mia pagina → Portfolio, con il proprio accesso. Quando lo invia, lo trovi qui.")}`;
   }
@@ -3838,7 +3891,7 @@ ${docCss()}
     paintPfReview(); openSheet("#d-portfolio").scrollTop = 0;
   }
   function paintPfReview() {
-    const v = pfOpen, was = v.live, live = new Set(was?.photos.map((p) => p.id)), decide = v.state !== "draft";
+    const v = pfOpen, was = v.live, live = new Set(was?.photos.map((p) => p.id)), liveClips = new Set(was?.videos?.map((p) => p.id)), decide = v.state !== "draft";
     const changed = (k) => was && (was.info[k] ?? "") !== (v.info[k] ?? "");
     const what = { pending: was ? "Ha inviato delle modifiche. Sul sito c'è ancora la versione approvata prima." : "Non è ancora sul sito.", approved: "È sul sito. Puoi cambiare le foto scelte.", rejected: was ? "Rimandato per correzioni. Sul sito c'è ancora la versione approvata prima." : "Rimandato per correzioni. Non è sul sito.", draft: "È sul sito. Sta preparando delle modifiche, che vedrai quando le invia." }[v.state];
     $("#pr-title").textContent = v.name;
@@ -3847,6 +3900,7 @@ ${docCss()}
       <ul class="pf-grid">${v.photos.map((p, i) => `<li>
         <a href="${pfPhoto(p.id)}" target="_blank" rel="noopener"><img src="${pfPhoto(p.id)}" width="${p.w}" height="${p.h}" alt="Foto ${i + 1} di ${esc(v.name)}"></a>
         <div class="pf-line">${decide ? `<label class="pick-all"><input type="checkbox" data-pf="${p.id}" ${p.status === "no" ? "" : "checked"}>Pubblica</label>` : ""}<span class="pill inv" data-cover hidden>Copertina</span>${was && !live.has(p.id) && p.status !== "no" ? `<span class="pill owed">Nuova</span>` : ""}</div></li>`).join("")}</ul>
+      ${v.videos.length ? `<ul class="pf-grid wide">${v.videos.map((p, i) => `<li>${pfClip(p.id, `Video ${i + 1} di ${esc(v.name)}`)}<div class="pf-line">${decide ? `<label class="pick-all"><input type="checkbox" data-pv="${p.id}" ${p.status === "no" ? "" : "checked"}>Pubblica</label>` : ""}${was && !liveClips.has(p.id) && p.status !== "no" ? `<span class="pill owed">Nuovo</span>` : ""}</div></li>`).join("")}</ul>` : ""}
       <dl class="kv pf-facts">${PF_FIELDS.filter(([k]) => v.info[k] !== undefined || changed(k)).map(([k, label, unit]) => `<dt>${label}</dt><dd class="${changed(k) ? "pf-new" : ""}">${pfValue(v.info[k], unit) || "<em>tolto</em>"}${changed(k) ? `<span class="sub">prima: ${pfValue(was.info[k], unit) || "vuoto"}</span>` : ""}</dd>`).join("")}</dl>
       ${decide ? `<div class="field"><label for="pr-note">Nota per ${esc(v.name)}</label><textarea id="pr-note" rows="2" maxlength="500" placeholder="La terza foto è sfocata: puoi cambiarla?">${v.state === "approved" ? "" : esc(v.note)}</textarea><span class="hint">Compare nella sua pagina. Serve per rimandare il portfolio.</span></div>` : ""}
       <div class="err" id="pr-err" role="alert" hidden></div>
@@ -3860,12 +3914,12 @@ ${docCss()}
   // The cover is the first photo that gets published.
   function markPfCover() {
     let found = false;
-    for (const li of $$("#pr-body .pf-grid li")) { const on = !found && ($("[data-pf]", li)?.checked ?? true); $("[data-cover]", li).hidden = !on; found ||= on; }
+    for (const li of $$("#pr-body .pf-grid:not(.wide) li")) { const on = !found && ($("[data-pf]", li)?.checked ?? true); $("[data-cover]", li).hidden = !on; found ||= on; }
   }
   $("#pr-body").addEventListener("change", markPfCover);
   async function decidePf(what, btn) {
     const v = pfOpen, note = $("#pr-note")?.value.trim() || "";
-    const body = { version: v.version, note, photos: $$("[data-pf]:checked").map((x) => x.dataset.pf) };
+    const body = { version: v.version, note, photos: $$("[data-pf]:checked").map((x) => x.dataset.pf), videos: $$("[data-pv]:checked").map((x) => x.dataset.pv) };
     showErr($("#pr-err"), ""); btn.disabled = true;
     try {
       await api(`/api/portfolios/${encodeURIComponent(v.personId)}/${what}`, { body });
@@ -3883,6 +3937,7 @@ ${docCss()}
       case "pf-send": return sendPf(t);
       case "pf-cover": return pfDo(`/photos/${id}/cover`, null, "Copertina cambiata");
       case "pf-del": return armed(t, "Conferma", () => pfDo(`/photos/${id}/delete`, null, "Foto eliminata"));
+      case "pf-vdel": return armed(t, "Conferma", () => pfDo(`/videos/${id}/delete`, null, "Video eliminato"));
       case "pf-offline": return armed(t, "Tocca di nuovo per confermare", () => pfDo("/offline", null, pf.live ? "Tolto dal sito" : "Invio annullato"));
       case "pf-open": return openPf(id);
       case "pf-approve": return decidePf("approve", t);
@@ -3969,6 +4024,62 @@ ${docCss()}
   // Customers never get the ledger: this screen talks to its own small API, online only.
   const usesPortal = (u) => !!u && (u.role === "client" || (u.role === "staff" && u.pending));
   const REQ_STATUS = { new: ["Inviata", "wait"], accepted: ["Accettata", "paid"], declined: ["Non disponibile", "over"], cancelled: ["Annullata", "wait"] };
+  // ---------- Contract, documents and personal details ----------
+  // Only the office and the person see these. Online only, like the portfolio.
+  const PAPER = { contract: "Contratto firmato", id: "Documento d'identità" };
+  const PA_FIELDS = [["phone", "Telefono", "tel", 40], ["email", "Email", "email", 120], ["birth", "Data di nascita", "date"], ["birthPlace", "Luogo di nascita", "text", 80], ["taxCode", "Codice fiscale", "text", 24], ["nationality", "Nazionalità", "text", 60], ["address", "Indirizzo", "text", 160], ["city", "Città", "text", 60]];
+  let pa = null; // what is open: { who, box, info, files }
+  const paErr = (e) => (e.status ? e.msg : "Serve internet per i documenti. Riprova quando sei online.");
+  async function openPapers(who, box) {
+    pa = { who, box }; box.innerHTML = `<p class="muted">Caricamento…</p>`;
+    try { const r = await api(`/api/papers/${who}`, { method: "GET" }); if (pa?.box === box) { Object.assign(pa, r); paintPapers(); } }
+    catch (e) { if (pa?.box === box) box.innerHTML = `<p>${esc(paErr(e))}</p><div><button class="btn" type="button" data-act="pa-again">Riprova</button></div>`; }
+  }
+  const paFile = (f) => `<li><a href="${at("/api/papers/file/" + f.id)}" target="_blank" rel="noopener">${esc(f.name)}</a><span class="muted">${new Date(f.at).toLocaleDateString(locale)}, ${esc(f.by)}</span>${isAdmin() ? `<button class="btn sm danger" type="button" data-act="pa-del" data-id="${f.id}">Elimina</button>` : ""}</li>`;
+  function paintPapers() {
+    pa.box.innerHTML = `
+      ${Object.entries(PAPER).map(([kind, label]) => { const list = pa.files.filter((f) => f.kind === kind); return `<div class="pa-kind">
+        <div class="me-list-head"><h4>${label}</h4><label class="btn sm pa-up">${list.length ? "Aggiungi un altro" : "Carica"}<input type="file" accept="application/pdf,image/*" data-paper="${kind}"></label></div>
+        ${list.length ? `<ul>${list.map(paFile).join("")}</ul>` : `<p class="muted">${kind === "contract" && !isAdmin() ? "Quando l'ufficio ti manda il contratto, firmalo e caricalo qui." : "Ancora nessun file."}</p>`}</div>`; }).join("")}
+      <form id="pa-form" novalidate>
+        <div class="pf-fields">${PA_FIELDS.map(([k, label, type, max]) => `<div class="field"><label for="pa-${k}">${label}</label><input id="pa-${k}" name="${k}" type="${type}" value="${esc(pa.info[k] ?? "")}" ${max ? `maxlength="${max}"` : ""}></div>`).join("")}</div>
+        <div class="err" id="pa-err" role="alert" hidden></div>
+        <div class="sheet-foot"><button class="btn primary" type="submit">Salva i dati</button></div>
+      </form>`;
+  }
+  document.addEventListener("submit", (e) => {
+    if (e.target.id !== "pa-form") return;
+    e.preventDefault();
+    attempt(e.target, $("#pa-err"), async () => {
+      try { Object.assign(pa, await api(`/api/papers/${pa.who}`, { body: { info: Object.fromEntries(new FormData(e.target)) } })); } catch (x) { throw Object.assign(x, { msg: paErr(x) }); }
+      paintPapers(); toast("Dati salvati");
+    });
+  });
+  document.addEventListener("change", async (e) => {
+    const kind = e.target.dataset?.paper, file = kind && e.target.files[0]; if (!file) return;
+    const label = e.target.closest("label"), typed = new FormData($("#pa-form")); label.classList.add("busy"); label.firstChild.textContent = "Carico…";
+    try {
+      const body = file.type === "application/pdf" ? file : file.type.startsWith("image/") ? await pfJpeg(file) : null;
+      if (!body) throw { status: 415, msg: "Usa un PDF o una foto." };
+      if (body.size > 10 * 1024 * 1024) throw { status: 413, msg: "Il file supera i 10 MB." };
+      const r = await api(`/api/papers/${pa.who}/files?kind=${kind}&name=${encodeURIComponent(file.name)}`, { blob: body });
+      pa.files = r.files; pa.info = { ...r.info, ...Object.fromEntries(typed) }; // what is typed and not saved stays
+      toast("File caricato");
+    } catch (x) { toast(paErr(x)); }
+    if (pa?.files) paintPapers();
+  });
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest('[data-act^="pa-"]'); if (!t || t.disabled) return;
+    if (t.dataset.act === "pa-open") { const p = state.people.find((x) => x.id === t.dataset.id); $("#pa-title").textContent = isAdmin() ? p?.name || "Scheda" : "La mia scheda"; openSheet("#d-papers"); return openPapers(isAdmin() ? "p/" + t.dataset.id : "mine", $("#pa-body")); }
+    if (t.dataset.act === "pa-again") return openPapers(pa.who, pa.box);
+    if (t.dataset.act === "pa-del") return armed(t, "Conferma", async () => {
+      try { await api("/api/papers/file/" + t.dataset.id, { method: "DELETE" }); pa.files = pa.files.filter((f) => f.id !== t.dataset.id); paintPapers(); toast("File eliminato"); } catch (x) { toast(paErr(x)); }
+    });
+    if (t.dataset.act === "pa-leave") return armed(t, "Cancella tutto?", async () => {
+      try { await api("/api/withdraw"); location.reload(); } catch (x) { toast(paErr(x)); }
+    });
+  });
+
   const needText = (r) => [r.models ? `${r.models} ${r.models === 1 ? "modello/a" : "modelli/e"}` : "", r.technicians ? `${r.technicians} ${r.technicians === 1 ? "tecnico" : "tecnici"}` : ""].filter(Boolean).join(" · ");
   const whenText = (x) => `${fmtShort(x.date)}${x.endDate && x.endDate > x.date ? ` – ${fmtShort(x.endDate)}` : ""}${x.call ? ` · ${esc(x.call)}${x.wrap ? "–" + esc(x.wrap) : ""}` : ""}`;
   let portalData = null;
@@ -3982,7 +4093,9 @@ ${docCss()}
   function paintWaiting() {
     $("#pt-main").innerHTML = `<section class="panel pt-wait"><h1>Iscrizione ricevuta</h1>
       <p>Grazie, ${esc(me.name.split(" ")[0])}. L'ufficio deve approvare la tua iscrizione: appena lo fa, qui trovi il tuo calendario, le tue ore e le tue ricevute.</p>
-      <div><button class="btn primary" type="button" id="pt-check">Controlla di nuovo</button></div></section>`;
+      <div class="pt-acts"><button class="btn primary" type="button" id="pt-check">Controlla di nuovo</button><button class="btn danger" type="button" data-act="pa-leave">Ritira l'iscrizione</button></div></section>
+      <section class="panel pa-panel"><h2>Contratto e documenti</h2><p>Li vedete solo tu e l'ufficio.</p><div id="pt-papers"></div></section>`;
+    openPapers("mine", $("#pt-papers"));
     $("#pt-check").addEventListener("click", async (e) => {
       e.currentTarget.disabled = true;
       try { const r = await api("/api/me", { method: "GET" }); if (!usesPortal(r.user)) return enter(r.user); toast("Non ancora approvata. Riprova più tardi."); }

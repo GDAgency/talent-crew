@@ -11,7 +11,9 @@ import net from "node:net";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { createPortfolios } from "./portfolio.js";
+import { cleanJpeg, createPortfolios } from "./portfolio.js";
+import { createSite } from "./site.js";
+import { createPapers } from "./papers.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -421,7 +423,10 @@ function applyChange(user, ch) {
   const rev = q.bumpRev.get().value;
   q.upsertRec.run(ch.c, ch.id, JSON.stringify(data), t, rev, data.deleted ? 1 : 0);
   if (ch.c === "receipts" && data.deleted) fs.rm(photoPath(ch.id), { force: true }, () => {});
-  if (ch.c === "people" && data.deleted) portfolios.forget(ch.id);
+  if (ch.c === "people" && data.deleted) {
+    portfolios.forget(ch.id); papers.forget("p:" + ch.id);
+    for (const u of q.users.all()) if (u.personId === ch.id) web.forget(u.id);
+  }
   auditChange(user, ch.c, ch.id, prev, data);
   return { result: "ok" };
 }
@@ -560,7 +565,7 @@ function handleSync(user, body) {
   const rev = more ? page[page.length - 1].rev : q.curRev.get().value;
   return { rev, more, denied, records: page.map((r) => ({ c: r.c, id: r.id, data: redactFor(user, r.c, JSON.parse(r.data)) })), fixes, me: publicUser(user),
     // How many portfolios the office has to check, or how the person's own one stands.
-    ...(user.role === "admin" ? { portfolios: portfolios.waiting() } : { portfolio: portfolios.brief(user.person_id) }) };
+    ...(user.role === "admin" ? { portfolios: portfolios.waiting(), web: web.waiting() } : { portfolio: portfolios.brief(user.person_id) }) };
 }
 
 // ---------- Agency address ----------
@@ -627,6 +632,76 @@ const portfolios = createPortfolios({
   db, dataDir: DATA_DIR, siteUrl: String(process.env.SITE_URL || "").trim(), send, fail, readBody, readJson,
   getPerson: (id) => { const r = q.getRec.get("people", id); return r && !r.deleted ? JSON.parse(r.data) : null; },
   audit: (user, verb, personId, info) => writeAudit(user, verb, { personId, info }),
+  starter: (userId) => web.starter(userId),
+});
+
+// ---------- Contracts, documents and personal details ----------
+const papers = createPapers({
+  db, dataDir: DATA_DIR, cleanJpeg, send, fail, readBody, readJson,
+  getPerson: (id) => { const r = q.getRec.get("people", id); return r && !r.deleted ? JSON.parse(r.data) : null; },
+  getUser: (id) => q.userById.get(id),
+  audit: (user, verb, personId, info) => writeAudit(user, verb, { personId, info: personId ? info : { ...info, target: user.name } }),
+  starter: (owner) => {
+    const user = owner.startsWith("u:") ? owner.slice(2) : q.users.all().find((u) => u.personId === owner.slice(2))?.id;
+    const a = user && web.applicant(user), rec = owner.startsWith("p:") && q.getRec.get("people", owner.slice(2));
+    const out = a ? { phone: a.phone, email: a.email, birth: a.birth, city: a.city, nationality: a.nationality } : { phone: rec ? JSON.parse(rec.data).phone : "" };
+    return Object.fromEntries(Object.entries(out).filter(([, v]) => v));
+  },
+});
+
+// ---------- The agency's website ----------
+const web = createSite({
+  dataDir: DATA_DIR, cleanJpeg, send, fail, readBody, readJson,
+  notify: async (subject, lines) => {
+    if (!mailReady()) return;
+    const body = lines.filter(Boolean);
+    await smtpSend({ to: [mailFrom()], subject: subject.replace(/\s+/g, " "), text: body.join("\n\n"), html: mailBox("Sito web", subject, body.map(mpara).join(""), "Apri Lumia, sezione Sito, per rispondere."), auto: true });
+  },
+  accounts: {
+    canJoin: () => SIGNUPS && q.userCount.get().n > 0,
+    get: (id) => q.userById.get(id),
+    papers: (id) => papers.of(q.userById.get(id)),
+    // An application is also a sign-up: the login works once the office accepts it.
+    open({ name, email, phone, password }) {
+      const no = (code, say) => { throw Object.assign(new Error(say), { say, code }); };
+      if (!SIGNUPS) no(403, "In questo momento le candidature sono chiuse.");
+      if (!validPassword(password)) no(400, "La password deve avere almeno 8 caratteri.");
+      let username = email;
+      if (!validUsername(username) || q.userByName.get(username)) {
+        const base = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.+|\.+$/g, "").slice(0, 34).padEnd(3, "0");
+        for (let n = 1; (username = n === 1 ? base : base + n) && q.userByName.get(username); n++);
+      }
+      const id = crypto.randomUUID();
+      q.insertUser.run(id, username, name, hashPassword(password), "staff", Date.now());
+      db.prepare("UPDATE users SET pending = 1, phone = ?, wants = 'model' WHERE id = ?").run(phone || null, id);
+      return { id, username };
+    },
+    accept(user, id, job) {
+      const u = q.userById.get(id);
+      if (!papers.signed(u)) throw Object.assign(new Error("no contract"), { say: "Prima carica il contratto firmato.", code: 409 });
+      const linked = new Set(q.users.all().map((x) => x.personId).filter(Boolean)), now = Date.now();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        let person = q.liveRecs.all("people").map((r) => JSON.parse(r.data)).find((p) => sameName(p.name, u.name) && !linked.has(p.id));
+        if (!person) {
+          person = { id: crypto.randomUUID(), name: u.name, role: "model", speciality: ["Hostess", "Steward", "Artista"].includes(job) ? job : "", phone: u.phone || "", payType: "hourly", rate: 0, by: user.id, createdAt: now, updatedAt: now, deleted: false };
+          putRecord("people", person);
+        }
+        db.prepare("UPDATE users SET pending = 0, person_id = ? WHERE id = ?").run(person.id, id);
+        papers.adopt(id, person.id);
+        writeAudit(user, "account.approve", { info: { target: u.name } });
+        db.exec("COMMIT");
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+    },
+    refuse(user, id) {
+      const u = q.userById.get(id);
+      if (!u?.pending || u.person_id || u.role !== "staff") return;
+      q.deleteUserSessions.run(id);
+      papers.forget("u:" + id);
+      db.prepare("DELETE FROM users WHERE id = ?").run(id);
+      if (user) writeAudit(user, "account.refuse", {});
+    },
+  },
 });
 
 // ---------- Customers ----------
@@ -769,6 +844,9 @@ async function route(req, res) {
     return serveStatic(req, res, p);
   }
 
+  // The agency's website reads and writes these from its own address, with no sign-in.
+  if (p.startsWith("/api/public/") && await web.open(req, res, p.slice("/api/public/".length), url, ip)) return;
+
   // Every state-changing API call must carry this header. Browsers never add
   // it to cross-site form posts, so it blocks CSRF together with SameSite.
   if (req.method !== "GET" && req.headers["x-tc"] !== "1") return fail(res, 403, "Intestazione della richiesta mancante.");
@@ -881,7 +959,15 @@ async function route(req, res) {
     if (p !== "/api/password") return fail(res, 403, "Non disponibile per gli account cliente.");
   }
   // A person who signed up sees nothing until the office approves them.
-  if (user.role === "staff" && user.pending && p !== "/api/password") return fail(res, 403, "La tua iscrizione è in attesa di approvazione da parte dell'ufficio.");
+  // Except their own papers: the office needs the signed contract before it can say yes.
+  if (user.role === "staff" && user.pending && !user.person_id && p === "/api/withdraw" && req.method === "POST") { // they changed their mind: nothing stays
+    web.forget(user.id); papers.forget("u:" + user.id);
+    q.deleteUserSessions.run(user.id);
+    db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
+    res.setHeader("Set-Cookie", sessionCookie(req, "", 0));
+    return send(res, 200, { ok: true });
+  }
+  if (user.role === "staff" && user.pending && p !== "/api/password" && !/^\/api\/papers\/(mine|file\/)/.test(p)) return fail(res, 403, "La tua iscrizione è in attesa di approvazione da parte dell'ufficio.");
 
   if (p === "/api/sync" && req.method === "POST") {
     const body = await readJson(req, 8 * 1024 * 1024);
@@ -928,7 +1014,9 @@ async function route(req, res) {
     return send(res, 200, { checkins: rows.map((r) => ({ at: r.at, personId: r.person_id, location: JSON.parse(r.info).location || "" })).filter((c) => c.location) });
   }
 
-  if (await portfolios.handle(req, res, user, p)) return;
+  if (await portfolios.handle(req, res, user, p, url)) return;
+  if (await web.handle(req, res, user, p, url)) return;
+  if (await papers.handle(req, res, user, p, url)) return;
   if (p.startsWith("/api/reminders")) return remindersApi(req, res, user, p);
   if (p.startsWith("/api/billing")) return billingApi(req, res, user, p);
   if (p === "/api/mail" || p.startsWith("/api/mail/")) return mailApi(req, res, user, p);
@@ -978,6 +1066,7 @@ async function route(req, res) {
         writeAudit(user, "account.password", { info: tgt });
       }
       if (b.pending === false && target.pending) {
+        if (web.applicant(target.id) && !papers.signed(target)) return fail(res, 409, "Prima carica il contratto firmato: Sito → Candidature.");
         db.prepare("UPDATE users SET pending = 0 WHERE id = ?").run(target.id);
         writeAudit(user, "account.approve", { info: tgt });
       }
@@ -997,6 +1086,7 @@ async function route(req, res) {
       }
       if (personId !== undefined && personId !== (target.person_id || null)) {
         db.prepare("UPDATE users SET person_id = ? WHERE id = ?").run(personId, target.id);
+        if (personId) papers.adopt(target.id, personId);
         writeAudit(user, personId ? "account.link" : "account.unlink", { personId: personId || target.person_id || null, info: tgt });
       }
       return send(res, 200, { ok: true });
@@ -1693,11 +1783,16 @@ function backupToday() {
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
     const file = path.join(BACKUP_DIR, `ledger-${new Date().toISOString().slice(0, 10)}.db`);
     if (fs.existsSync(file)) return;
+    const siteFile = file.replace("ledger-", "site-");
+    if (!fs.existsSync(siteFile)) web.backup(siteFile);
     db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
-    const old = fs.readdirSync(BACKUP_DIR).filter((f) => /^ledger-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().slice(0, -14);
+    const kept = fs.readdirSync(BACKUP_DIR).filter((f) => /^(ledger|site)-\d{4}-\d{2}-\d{2}\.db$/.test(f));
+    const old = ["ledger", "site"].flatMap((n) => kept.filter((f) => f.startsWith(n)).sort().slice(0, -14));
     for (const f of old) fs.rmSync(path.join(BACKUP_DIR, f), { force: true });
     console.log(`Backup written: ${file}`);
   } catch (e) { console.error("Backup failed:", e.message); }
 }
 backupToday();
 setInterval(backupToday, 3600e3).unref();
+web.tidy();
+setInterval(web.tidy, 24 * 3600e3).unref();

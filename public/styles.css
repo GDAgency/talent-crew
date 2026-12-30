@@ -878,6 +878,13 @@ td.n .btn { font-family: var(--f-body); }
 .gear span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .gear svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .gear:hover { background: var(--sunken); color: var(--ink); }
+/* The website's page: in the menu on a computer, in the top bar on a phone, where the menu is full */
+.me-row .web-link { display: none; position: relative; }
+@media (max-width: 820px) {
+  .nav .web-link { display: none; }
+  .me-row .web-link { display: inline-flex; }
+  .me-row .count { position: absolute; top: 0; right: 0; font-family: var(--f-mono); font-weight: 500; font-size: 10px; line-height: 1.5; padding: 0 5px; border-radius: 999px; background: var(--owed-wash); color: var(--owed); }
+}
 .gear[aria-current="page"] { background: var(--ink); color: var(--paper); }
 @media (max-width: 820px) {
   .me-row { gap: 0; }
@@ -1273,3 +1280,16 @@ i.k-cli { background: var(--ag-in); } i.k-out { background: var(--ag-out); } i.k
 .pf-facts .sub { display: block; font-weight: 400; font-size: var(--t-sm); color: var(--owed); }
 @media (max-width: 480px) { .pf-grid, .pf-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .pf-line a, .pf-row .q-sub a { color: var(--accent); }
+.pf-grid.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+.pf-grid video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: var(--r-md); }
+
+/* Contract, documents, personal details */
+.pa-panel, .pa-panel > div { display: flex; flex-direction: column; gap: 18px; }
+.pa-panel h2, .pa-panel h4 { margin: 0; } .pa-panel h4 { font-size: var(--t-md); }
+.pa-panel p { margin: 0; }
+.pa-kind ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.pa-kind li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 9px 0; border-top: 1px solid var(--line); }
+.pa-kind li a { color: var(--accent); overflow-wrap: anywhere; margin-right: auto; }
+.pa-kind .muted { font-size: var(--t-sm); }
+.pa-up { position: relative; overflow: hidden; } .pa-up input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
+.pa-up:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; } .pa-up.busy { opacity: .6; pointer-events: none; }

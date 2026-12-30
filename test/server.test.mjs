@@ -311,7 +311,7 @@ test("a portfolio reaches the website only once the office approves it, and late
   assert.equal((await review("bea", "approve", { photos: [a] })).status, 200);
   assert.equal((await office()).portfolios, 0);
   assert.deepEqual((await push("", bea)).portfolio, { state: "approved", online: true, note: "" });
-  assert.deepEqual(await talent(), [{ slug: "bea-d-angelo", name: "Bea D'Angelo", city: "Milano", cover: { id: a, w: 600, h: 800 } }]);
+  assert.deepEqual(await talent(), [{ slug: "bea-d-angelo", name: "Bea D'Angelo", city: "Milano", role: "", cover: { id: a, w: 600, h: 800 } }]);
   const page = await raw("/api/public/talent/bea-d-angelo");
   assert.equal(page.headers["access-control-allow-origin"], "*");
   assert.deepEqual(page.body.photos.map((p) => p.id), [a], "the photo left out stays out");
@@ -412,6 +412,70 @@ test("portfolio details and photos are checked, and go when the person is remove
   await stored("the photos are deleted too");
   assert.deepEqual(ids("SELECT id FROM portfolio_photos WHERE person_id = 'ivy'"), []);
   db.close();
+});
+
+test("portfolio videos wait for the office like photos do, and keep no trace of where they were filmed", async () => {
+  const box = (type, body) => { const b = Buffer.alloc(8); b.writeUInt32BE(8 + body.length); b.write(type, 4, "latin1"); return Buffer.concat([b, body]); };
+  const film = Buffer.concat([box("ftyp", Buffer.from("qt  \0\0\0\0qt  ")), box("mdat", Buffer.alloc(4000, 7)), box("moov", Buffer.concat([box("mvhd", Buffer.alloc(100, 1)), box("udta", Buffer.from("+45.4642+009.1900/")), box("trak", box("meta", Buffer.from("iPhone di Lia")))]))]);
+  const lia = await newModel("lia", "Lia"), pid = (await pfAdd(lia, "lia")).body.photos[0].id;
+  const up = crypto.randomUUID(), piece = (from, to, who = lia, id = up) => raw(`/api/portfolio/videos?up=${id}&from=${from}&total=${film.length}`, { method: "POST", cookie: who, body: film.subarray(from, to) });
+  assert.deepEqual((await piece(0, 1500)).body, { more: true });
+  assert.equal((await piece(3000, 4000)).status, 409, "a piece can't be skipped");
+  const vid = (await piece(1500, film.length)).body.videos[0].id;
+  assert.equal((await raw(`/api/portfolio/videos?up=${crypto.randomUUID()}&from=0&total=${201 * 1024 * 1024}`, { method: "POST", cookie: lia, body: "x" })).status, 413);
+  assert.equal((await raw("/api/portfolio/videos?up=../../ledger", { method: "POST", cookie: lia, body: film })).status, 400);
+  assert.equal((await raw("/api/portfolio/videos", { method: "POST", cookie: lia, body: "<html>" })).status, 415);
+  const seen = await raw(`/api/portfolio/videos/${vid}`, { cookie: lia });
+  assert.equal(seen.data.length, film.length, "nothing in the file moves");
+  for (const s of ["45.46", "iPhone"]) assert.ok(!seen.data.includes(s), s);
+  assert.equal((await raw(`/api/portfolio/videos/${vid}`, { cookie: await login("", "eva") })).status, 404);
+  assert.equal((await raw(`/api/public/videos/${vid}`)).status, 404);
+
+  await pfPost(lia, "", { info: { name: "Lia", role: "Hostess", skills: "Danza" } });
+  await pfPost(lia, "/send", { consent: true });
+  assert.equal((await review("lia", "approve", { videos: [] })).status, 200);
+  assert.equal((await raw(`/api/public/videos/${vid}`)).status, 404, "the office left it out");
+  await review("lia", "approve", { photos: [pid], videos: [vid] });
+  const page = (await get("/api/public/talent/lia")).body;
+  assert.deepEqual([page.videos, page.info.role, page.info.skills], [[{ id: vid }], "Hostess", "Danza"]);
+  assert.equal((await talent()).find((t) => t.slug === "lia").role, "Hostess");
+  const shown = await raw(`/api/public/videos/${vid}`);
+  assert.deepEqual([shown.status, shown.data.length, shown.headers["content-type"]], [200, film.length, "video/mp4"]);
+  assert.equal((await pfPost(await login("", "eva"), `/videos/${vid}/delete`)).status, 404);
+  await pfPost(lia, `/videos/${vid}/delete`);
+  assert.equal((await raw(`/api/public/videos/${vid}`)).status, 404, "deleting it takes it off the website");
+  await pfPost(lia, "/offline");
+});
+
+test("contracts, documents and personal details: the office and the person, nobody else", async () => {
+  const pia = await newModel("pia", "Pia"), eva = await login("", "eva"), pdf = Buffer.from("%PDF-1.7 contratto");
+  const papers = (who, what, opts = {}) => raw(`${who === admin ? "/admin" : ""}/api/papers/${what}`, { cookie: who, ...opts });
+  assert.equal((await papers(null, "mine")).status, 401);
+  const added = await papers(pia, "mine/files?kind=contract&name=Contratto%20Pia.pdf", { method: "POST", body: pdf });
+  assert.equal(added.status, 200);
+  const [f] = added.body.files;
+  assert.deepEqual([f.kind, f.name, f.type, f.by], ["contract", "Contratto Pia.pdf", "application/pdf", "Pia"]);
+  assert.equal((await papers(pia, "mine/files?kind=other", { method: "POST", body: pdf })).status, 400);
+  assert.equal((await papers(pia, "mine/files?kind=id", { method: "POST", body: "<script>" })).status, 415);
+  const file = await papers(admin, `file/${f.id}`);
+  assert.deepEqual([file.status, String(file.data), file.headers["cache-control"]], [200, pdf.toString(), "private, no-store"]);
+  assert.equal((await papers(eva, `file/${f.id}`)).status, 404);
+  assert.equal((await papers(eva, "p/pia")).status, 403);
+  assert.equal((await papers(pia, `file/${f.id}`, { method: "DELETE" })).status, 403, "only the office removes a contract");
+
+  const save = (who, what, info) => call(`${who === admin ? "/admin" : ""}/api/papers/${what}`, { cookie: who, body: { info } });
+  assert.equal((await save(pia, "mine", { taxCode: "123" })).status, 400);
+  assert.equal((await save(pia, "mine", { taxCode: "rss mra 80a01 h501u", birth: "1998-04-02", note: "x" })).status, 200);
+  assert.equal((await save(pia, "mine", { taxCode: "", birth: "1998-04-02" })).body.info.taxCode, "RSSMRA80A01H501U", "only the office empties a detail");
+  assert.deepEqual((await save(admin, "p/pia", { birth: "1998-04-02" })).body.info, { birth: "1998-04-02" });
+  assert.equal((await save(admin, "p/nessuno", {})).status, 404);
+  const everyone = JSON.stringify((await push("", eva)).records);
+  for (const secret of ["1998-04-02", "Contratto Pia"]) assert.ok(!everyone.includes(secret), secret);
+
+  await office(["people", "pia", { name: "Pia", role: "model", deleted: true }]);
+  assert.equal((await papers(admin, `file/${f.id}`)).status, 404);
+  await wait(200);
+  assert.equal(fs.existsSync(path.join(dir, "papers", f.id)), false, "gone with the person");
 });
 
 test("two models with the same name get two addresses, and the office can take one offline", async () => {

@@ -9,19 +9,22 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { dropUnfinished, sendPart, takeVideo } from "./media.js";
 
 const MAX_PHOTOS = 30;
 const MAX_BYTES = 6 * 1024 * 1024;
+const MAX_VIDEOS = 6, MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+const ROLES = ["Modella", "Modello", "Hostess", "Steward", "Artista"];
 const HAIR = ["Biondi", "Castani", "Neri", "Rossi", "Grigi", "Rasati", "Altro colore"];
 const EYES = ["Azzurri", "Verdi", "Nocciola", "Marroni", "Neri", "Grigi"];
 // Everything here is public once approved. Phone, email and notes are not in the list on purpose.
 const FIELDS = {
-  name: { label: "Nome", max: 60 }, city: { label: "Città", max: 60 },
+  name: { label: "Nome", max: 60 }, role: { label: "Categoria", of: ROLES }, city: { label: "Città", max: 60 },
   height: { label: "Altezza", from: 120, to: 220 }, bust: { label: "Petto", from: 50, to: 160 },
   waist: { label: "Vita", from: 40, to: 160 }, hips: { label: "Fianchi", from: 50, to: 170 },
   size: { label: "Taglia", max: 12 }, shoes: { label: "Scarpe", from: 30, to: 52 },
   hair: { label: "Capelli", of: HAIR }, eyes: { label: "Occhi", of: EYES },
-  languages: { label: "Lingue", max: 120 }, bio: { label: "Presentazione", max: 600, lines: true },
+  languages: { label: "Lingue", max: 120 }, skills: { label: "Cosa sai fare", max: 300 }, bio: { label: "Presentazione", max: 600, lines: true },
   instagram: { label: "Instagram", max: 80 },
 };
 const refuse = (status, text) => { throw Object.assign(new Error(text), { say: text, code: status }); };
@@ -90,10 +93,11 @@ export function cleanJpeg(buf) {
   return null;
 }
 
-export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send, fail, readBody, readJson }) {
+export function createPortfolios({ db, dataDir, siteUrl, getPerson, starter = () => ({}), audit, send, fail, readBody, readJson }) {
   const DIR = path.join(dataDir, "portfolio");
   fs.mkdirSync(DIR, { recursive: true });
-  const fileOf = (id) => path.join(DIR, `${id}.jpg`);
+  dropUnfinished(DIR);
+  const fileOf = (id) => path.join(DIR, `${id}.jpg`), videoOf = (id) => path.join(DIR, `${id}.mp4`);
   const site = siteUrl ? siteUrl.replace(/\/*$/, "/") : "";
 
   // state: draft (being prepared, or changed since it was reviewed) → pending → approved or rejected.
@@ -121,6 +125,13 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portfolio_photos_person ON portfolio_photos(person_id, pos);
+    CREATE TABLE IF NOT EXISTS portfolio_videos (
+      id TEXT PRIMARY KEY,
+      person_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','ok','no')),
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portfolio_videos_person ON portfolio_videos(person_id, created_at);
   `);
   const q = {
     get: db.prepare("SELECT * FROM portfolios WHERE person_id = ?"),
@@ -139,6 +150,12 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
     markPhoto: db.prepare("UPDATE portfolio_photos SET status = ? WHERE id = ?"),
     dropPhoto: db.prepare("DELETE FROM portfolio_photos WHERE id = ?"),
     dropPhotos: db.prepare("DELETE FROM portfolio_photos WHERE person_id = ?"),
+    videos: db.prepare("SELECT id, status FROM portfolio_videos WHERE person_id = ? ORDER BY created_at, id"),
+    video: db.prepare("SELECT * FROM portfolio_videos WHERE id = ?"),
+    addVideo: db.prepare("INSERT INTO portfolio_videos (id, person_id, created_at) VALUES (?, ?, ?)"),
+    markVideo: db.prepare("UPDATE portfolio_videos SET status = ? WHERE id = ?"),
+    dropVideo: db.prepare("DELETE FROM portfolio_videos WHERE id = ?"),
+    dropVideos: db.prepare("DELETE FROM portfolio_videos WHERE person_id = ?"),
   };
   const all = (fn) => { // every step or none
     db.exec("BEGIN IMMEDIATE");
@@ -151,11 +168,11 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
   const write = (r) => q.put.run(r.slug, JSON.stringify(r.info), r.state, r.note, r.version, r.live ? JSON.stringify(r.live) : null, r.live_at, r.consent_at, r.sent_at, r.person_id);
   const touch = (r) => { r.version++; if (r.state !== "pending") { r.state = "draft"; } write(r); };
   const pageOf = (r) => (site && r.live ? `${site}talent.html?m=${encodeURIComponent(r.slug)}` : "");
-  const shape = (r, info, photos) => ({ personId: r.person_id, state: r.state, note: r.note, version: r.version, info, photos, live: r.live, url: pageOf(r), sentAt: r.sent_at, liveAt: r.live_at });
+  const shape = (r, info, photos, videos) => ({ personId: r.person_id, state: r.state, note: r.note, version: r.version, info, photos, videos, live: r.live, url: pageOf(r), sentAt: r.sent_at, liveAt: r.live_at });
 
-  const own = (r) => ({ ...shape(r, r.info, q.photos.all(r.person_id)), consent: !!r.consent_at, privacy: site && site + "privacy.html", max: MAX_PHOTOS, hair: HAIR, eyes: EYES });
+  const own = (r) => ({ ...shape(r, r.info, q.photos.all(r.person_id), q.videos.all(r.person_id)), consent: !!r.consent_at, privacy: site && site + "privacy.html", max: MAX_PHOTOS, maxVideos: MAX_VIDEOS, roles: ROLES, hair: HAIR, eyes: EYES });
   // The office sees what was sent. While a model is still preparing changes, it sees what is online.
-  const forOffice = (r) => ({ name: model(r.person_id)?.name || "", ...(r.state === "draft" ? shape(r, r.live.info, r.live.photos.map((p) => ({ ...p, status: "ok" }))) : shape(r, r.info, q.photos.all(r.person_id))) });
+  const forOffice = (r) => ({ name: model(r.person_id)?.name || "", ...(r.state === "draft" ? shape(r, r.live.info, r.live.photos.map((p) => ({ ...p, status: "ok" })), (r.live.videos || []).map((p) => ({ ...p, status: "ok" }))) : shape(r, r.info, q.photos.all(r.person_id), q.videos.all(r.person_id))) });
 
   function freeSlug(name) {
     const base = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "talent";
@@ -168,11 +185,18 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
     });
   }
 
+  const sendVideo = (req, res, id, cache) => sendPart(req, res, videoOf(id), { "Content-Type": "video/mp4", "Cache-Control": cache }, () => fail(res, 404, "Non trovato."));
+
   // ---------- The model's own portfolio ----------
-  async function mine(req, res, user, what) {
+  async function mine(req, res, user, what, url) {
     const id = user.person_id, person = model(id);
     if (!person) return fail(res, 409, "Il portfolio è per modelli e modelle collegati alla squadra. Chiedi all'ufficio di collegare il tuo accesso.");
-    if (!q.get.get(id)) q.make.run(id, JSON.stringify({ name: String(person.name || "").slice(0, FIELDS.name.max) }));
+    if (!q.get.get(id)) {
+      const info = { name: String(person.name || "").slice(0, FIELDS.name.max) };
+      // Someone who applied on the website finds what they wrote there; what doesn't fit is left out.
+      for (const [k, v] of Object.entries(starter(user.id))) try { Object.assign(info, readInfo({ [k]: v })); } catch { /* left empty */ }
+      q.make.run(id, JSON.stringify(info));
+    }
     if (what === "" && req.method === "GET") return send(res, 200, own(read(id)));
     if (req.method !== "POST") return fail(res, 405, "Metodo non consentito");
 
@@ -191,6 +215,29 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
       try {
         all(() => { full(); q.addPhoto.run(photo, id, (q.ends.get(id).last ?? 0) + 1, pic.w, pic.h, Date.now()); touch(read(id)); });
       } catch (e) { fs.rm(fileOf(photo), { force: true }, () => {}); throw e; }
+      return send(res, 200, own(read(id)));
+    }
+    if (what === "videos") {
+      const full = () => q.videos.all(id).length >= MAX_VIDEOS && refuse(409, `Puoi caricare al massimo ${MAX_VIDEOS} video. Eliminane uno per aggiungerne un altro.`);
+      full();
+      const file = await takeVideo(req, url, DIR, MAX_VIDEO_BYTES);
+      if (!file) return send(res, 200, { more: true });
+      const video = crypto.randomUUID();
+      fs.renameSync(file, videoOf(video));
+      try { all(() => { full(); q.addVideo.run(video, id, Date.now()); touch(read(id)); }); }
+      catch (e) { fs.rm(videoOf(video), { force: true }, () => {}); throw e; }
+      return send(res, 200, own(read(id)));
+    }
+    const v = what.match(/^videos\/([a-f0-9-]{36})\/delete$/);
+    if (v) { // leaves the website at once too
+      if (q.video.get(v[1])?.person_id !== id) return fail(res, 404, "Video non trovato.");
+      all(() => {
+        const r = read(id);
+        q.dropVideo.run(v[1]); r.version++;
+        if (r.live?.videos) r.live.videos = r.live.videos.filter((x) => x.id !== v[1]);
+        write(r);
+      });
+      fs.rm(videoOf(v[1]), { force: true }, () => {});
       return send(res, 200, own(read(id)));
     }
     const m = what.match(/^photos\/([a-f0-9-]{36})\/(cover|delete)$/);
@@ -241,7 +288,7 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
     if (what === "" && get) {
       return send(res, 200, { portfolios: q.office.all().filter((r) => model(r.person_id)).map((r) => {
         const v = forOffice(read(r.person_id)), shown = v.photos.filter((p) => p.status !== "no");
-        return { personId: v.personId, name: v.name, state: v.state, online: !!v.live, url: v.url, photos: shown.length, cover: shown[0]?.id || null, sentAt: v.sentAt };
+        return { personId: v.personId, name: v.name, state: v.state, online: !!v.live, url: v.url, photos: shown.length, videos: v.videos.filter((p) => p.status !== "no").length, cover: shown[0]?.id || null, sentAt: v.sentAt };
       }) });
     }
     const m = what.match(/^\/([A-Za-z0-9_-]{1,64})(\/approve|\/reject|\/offline)?$/), id = m?.[1];
@@ -262,12 +309,13 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
       all(() => { write({ ...now, state: "rejected", note }); audit(user, "portfolio.reject", id, { note: note.slice(0, 200) }); });
       return send(res, 200, { ok: true });
     }
-    const photos = q.photos.all(id), chosen = new Set(Array.isArray(b.photos) ? b.photos : []);
+    const photos = q.photos.all(id), videos = q.videos.all(id), chosen = new Set([b.photos, b.videos].flatMap((x) => (Array.isArray(x) ? x : [])));
     const shown = photos.filter((p) => chosen.has(p.id));
     if (!shown.length) return fail(res, 400, "Scegli almeno una foto da pubblicare.");
     all(() => {
       for (const p of photos) q.markPhoto.run(chosen.has(p.id) ? "ok" : "no", p.id);
-      write({ ...now, state: "approved", note: "", slug: now.slug || freeSlug(now.info.name), live: { info: now.info, photos: shown.map(({ id: pid, w, h }) => ({ id: pid, w, h })) }, live_at: now.live_at || Date.now() });
+      for (const v of videos) q.markVideo.run(chosen.has(v.id) ? "ok" : "no", v.id);
+      write({ ...now, state: "approved", note: "", slug: now.slug || freeSlug(now.info.name), live: { info: now.info, photos: shown.map(({ id: pid, w, h }) => ({ id: pid, w, h })), videos: videos.filter((v) => chosen.has(v.id)).map((v) => ({ id: v.id })) }, live_at: now.live_at || Date.now() });
       audit(user, "portfolio.approve", id, { photos: shown.length });
     });
     return send(res, 200, { ok: true, url: pageOf(read(id)) });
@@ -277,15 +325,15 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
   // For the agency's website, which lives at another address. Approved snapshots only.
   function open(req, res, what) {
     res.setHeader("Access-Control-Allow-Origin", "*");
-    if (req.method !== "GET") return fail(res, 405, "Metodo non consentito");
+    if (req.method !== "GET" && req.method !== "HEAD") return fail(res, 405, "Metodo non consentito");
     const fresh = { "Cache-Control": "public, max-age=60" };
     if (what === "talent") {
       return send(res, 200, { talent: q.live.all().filter((r) => model(r.person_id)).map((r) => {
         const { info, photos } = JSON.parse(r.live);
-        return { slug: r.slug, name: info.name, city: info.city || "", cover: photos[0] };
+        return { slug: r.slug, name: info.name, city: info.city || "", role: info.role || "", cover: photos[0] };
       }) }, fresh);
     }
-    const one = what.match(/^talent\/([a-z0-9-]{1,80})$/), pic = what.match(/^photos\/([a-f0-9-]{36})$/);
+    const one = what.match(/^talent\/([a-z0-9-]{1,80})$/), pic = what.match(/^photos\/([a-f0-9-]{36})$/), clip = what.match(/^videos\/([a-f0-9-]{36})$/);
     if (one) {
       const r = q.bySlug.get(one[1]);
       if (!r?.live || !model(r.person_id)) return fail(res, 404, "Non trovato.");
@@ -296,22 +344,29 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
       if (!r?.live?.photos.some((p) => p.id === pic[1]) || !model(r.person_id)) return fail(res, 404, "Non trovato.");
       return sendPhoto(res, pic[1], "public, max-age=3600");
     }
+    if (clip) {
+      const r = read(q.video.get(clip[1])?.person_id ?? "");
+      if (!r?.live?.videos?.some((v) => v.id === clip[1]) || !model(r.person_id)) return fail(res, 404, "Non trovato.");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      return sendVideo(req, res, clip[1], "public, max-age=3600");
+    }
     return fail(res, 404, "Non trovato.");
   }
 
   return {
     // Returns true when the address was one of these.
-    async handle(req, res, user, p) {
+    async handle(req, res, user, p, url) {
       const m = p.match(/^\/api\/(portfolio|portfolios)(\/.*)?$/);
       if (!m) return false;
-      const rest = m[2] || "", file = rest.match(/^\/photos\/([a-f0-9-]{36})$/);
+      const rest = m[2] || "", file = rest.match(/^\/(photos|videos)\/([a-f0-9-]{36})$/);
       try {
         if (m[1] === "portfolios") await office(req, res, user, rest);
         else if (file && req.method === "GET") {
-          const photo = q.photo.get(file[1]);
+          const clip = file[1] === "videos", photo = (clip ? q.video : q.photo).get(file[2]);
           if (!photo || (user.role !== "admin" && photo.person_id !== user.person_id)) fail(res, 404, "Non trovato.");
+          else if (clip) sendVideo(req, res, photo.id, "private, max-age=31536000, immutable");
           else sendPhoto(res, photo.id, "private, max-age=31536000, immutable");
-        } else await mine(req, res, user, rest.slice(1));
+        } else await mine(req, res, user, rest.slice(1), url);
       } catch (e) {
         if (!e.say) throw e;
         fail(res, e.code, e.say);
@@ -324,7 +379,8 @@ export function createPortfolios({ db, dataDir, siteUrl, getPerson, audit, send,
     // The person was removed from the team: nothing of theirs is kept. Runs inside the caller's transaction.
     forget(id) {
       for (const p of q.photos.all(id)) fs.rm(fileOf(p.id), { force: true }, () => {});
-      q.dropPhotos.run(id); q.drop.run(id);
+      for (const v of q.videos.all(id)) fs.rm(videoOf(v.id), { force: true }, () => {});
+      q.dropPhotos.run(id); q.dropVideos.run(id); q.drop.run(id);
     },
   };
 }

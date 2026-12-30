@@ -37,11 +37,34 @@ docker compose up -d --build
 
 ## Portfolios on the agency's website
 
-- A model whose login is linked opens **La mia pagina → Portfolio**, uploads up to 30 photos, fills in the details to show (name, city, measurements, hair, eyes, languages, Instagram, a short text), agrees to the publication and sends it to the office. Phone, payment details and everything else in Lumia are never part of it.
-- An administrator finds it under **Persone → Portfolio** (a number on Persone says how many are waiting), picks the photos to publish, and approves it or sends it back with a note. The website shows only what was approved. Later edits wait for a new approval while the approved version stays online.
+- A model whose login is linked opens **La mia pagina → Portfolio**, uploads up to 30 photos and 6 videos, fills in the details to show (name, category, city, measurements, hair, eyes, languages, skills, Instagram, a short text), agrees to the publication and sends it to the office. Phone, payment details and everything else in Lumia are never part of it.
+- An administrator finds it under **Persone → Portfolio** (a number on Persone says how many are waiting), picks the photos and videos to publish, and approves it or sends it back with a note. The website shows only what was approved. Later edits wait for a new approval while the approved version stays online.
 - Deleting a photo or "Togli dal sito" takes effect at once, without approval. Pages already open keep a photo for up to an hour. Removing the person from Persone deletes the portfolio and its photos.
 - Photos are shrunk on the phone to 1800 px, and the server removes what phones hide in them (place, device). They are kept in `data/portfolio/`.
+- Videos are MP4 or MOV up to 200 MB. The browser sends them in pieces of 16 MB, because Cloudflare refuses requests over 100 MB, and the server blanks the place and device written in them (`server/media.js`).
+- The category (Modella, Modello, Hostess, Steward, Artista) decides where the person appears on the website's Talent page.
 - The website reads `/api/public/talent` (the list), `/api/public/talent/<name>` (one portfolio) and `/api/public/photos/<id>`, without signing in and from any address. Set `SITE_URL` to get "Vedi sul sito" links inside Lumia.
+
+## Contracts, identity documents and personal details
+
+Every person has a private record (`server/papers.js`): the signed contract, an identity document (PDF or photo, up to 10 MB each) and birth date and place, tax code, nationality, address and contacts. The office opens it from the person's page (**Contratto e dati**), the person from **La mia pagina**. Nobody else can read it, it is never synced to other devices, and only the office can delete a file or empty a detail. The files are in `data/papers/` and go when the person is removed.
+
+Someone who applied on the website can upload both while they wait. The office can accept an application only once the signed contract is there. While waiting they can also withdraw ("Ritira l'iscrizione"), which deletes everything.
+
+## The rest of the agency's website
+
+**Sito** in the office's menu (`/web.html`, admins only) runs everything on the website that isn't a portfolio:
+
+- **Richieste**: messages from the contact form, and price requests with the sheet the customer received. The server works out every total from the saved price list, never from what the browser sends.
+- **Candidature**: people who apply from the website. "Accetta" lets them sign in with the password they chose and starts their portfolio from what they wrote. "Rifiuta e cancella" deletes everything they sent.
+- **Listino**: services, prices, unit (flat, per person, per day, per hour) and VAT. An item without a price shows as "su richiesta".
+- **Foto**, **Stampa**, **Web TV**, **Materiale**: photo galleries, press releases, videos and their schedule, equipment. The website shows a page only when there is something in it. Videos can be up to 500 MB.
+- **Foto → Immagini del sito** swaps the pictures built into the first page for the office's own, and puts the originals back. For the opening photo the office page also makes the orange version shown inside the big letters.
+- Programmes for the first page play under the opening photo without sound, one after the other when several share a slot. The website looks for changes every minute.
+
+This has its own database, `data/site.db`, and its files are in `data/site/`: nothing of it is written in `ledger.db`. Requests are deleted after 24 months and unanswered applications after 12. The website's privacy policy states the same times, so change both together (`server/site.js`).
+
+`node tools/import-site.mjs <folder with gd.sqlite and media/> <data folder>` brings in the price list, photos, press and videos of the earlier test site. It runs once, on an empty `site.db`.
 
 ## Android and iPhone apps
 
@@ -97,7 +120,7 @@ npm start
 
 Open http://localhost:3000. The first visit asks you to create the admin account. Then go to **Settings → Team logins** to create a login for each person.
 
-All data lives in the `data/` folder: `ledger.db` holds the records, `photos/` holds the receipt images, `portfolio/` the portfolio photos, and `mail.key` unlocks the mail password saved in Impostazioni. **To back up, copy that folder.** Without `mail.key` everything else still works, but the mail password has to be typed again.
+All data lives in the `data/` folder: `ledger.db` holds the records, `photos/` holds the receipt images, `portfolio/` the portfolio photos and videos, `papers/` contracts and identity documents, and `mail.key` unlocks the mail password saved in Impostazioni. **To back up, copy that folder.** Without `mail.key` everything else still works, but the mail password has to be typed again.
 
 Settings (all optional):
 
@@ -180,6 +203,7 @@ ledger.youragency.com {
 ```
 server/server.js   API, accounts, sync rules, photo storage (no dependencies)
 server/portfolio.js  portfolios: drafts, approval, what the website can read
+server/site.js       the website: requests, applications, price list, galleries, press, web TV
 public/            the app: index.html, app.js, styles.css, sw.js (offline), icons, fonts
 Dockerfile         container for hosting
 data/              created on first run: the database and photos (back this up)
